@@ -61,6 +61,8 @@ Not every module requires a native implementation, a framework adapter or a reci
 - Local functionality should not depend on Open Mobile-hosted services unless the capability explicitly requires them.
 - Visual design must remain independent of application functionality.
 
+Use the smallest implementation that satisfies the validated requirements. Add directories when they have useful files. Introduce modules and abstractions to meet demonstrated needs. Extend the existing architecture documentation when it can cover a change.
+
 ### Architecture enforcement
 
 Apply Architecture as Code, Architecture Fitness Functions, Mechanical Enforcement, Dependency Governance, Boundary Enforcement, Architecture Drift Detection and Policy as Code. Make verifiable architecture rules executable and run applicable checks before merging code.
@@ -102,6 +104,8 @@ A module should define:
 - Lifecycle and resource management.
 - Compatibility evidence.
 - Migration and versioning information.
+
+When adding or changing a module, implement the applicable error and lifecycle behavior, provide working examples and integration instructions, and update documentation and capability metadata. Add or update applicable tests and record their results.
 
 ### Proposed module structure
 
@@ -351,7 +355,7 @@ This section describes the technical requirements supporting it.
 | GitHub issues | Searchable catalog of known problems and remedies |
 | Installation guide | Automated configuration and verification |
 
-These are target standards.
+These are target standards. Document prerequisites explicitly and include versioned compatibility information where available.
 
 The initial modules should implement the minimum necessary mechanisms before introducing additional infrastructure.
 
@@ -467,6 +471,8 @@ An agent should be able to start from a concise entry point and load detailed kn
 
 Detailed examples, compatibility records and recovery procedures should remain separately discoverable.
 
+Keep local instructions concise and link them to the relevant contracts, implementation and tests.
+
 ### Documentation quality
 
 Treat documentation as a versioned product artifact. Keep it concise, clear, structured, actionable and current. Prefer verified facts, contracts, runnable examples and explicit limitations over generic explanations. Use one authoritative source, link rather than duplicate, update existing material, and remove obsolete or redundant content. Distinguish planned capabilities from available and verified behavior.
@@ -474,6 +480,8 @@ Treat documentation as a versioned product artifact. Keep it concise, clear, str
 Apply Documentation as Code, Executable Documentation, Living Documentation, Version-aware Documentation, Progressive Disclosure and machine-readable, task-oriented documentation. Update affected documentation, manifests, examples, skills and resource links in the same PR as the corresponding public changes. Generate derived documentation from authoritative contracts where practical.
 
 Enforce an Anti-Slop and Documentation Hygiene policy: maximize information density, minimize unnecessary context, prioritize clarity and freshness, and treat documentation debt as technical debt. Avoid filler, repetition, speculative claims and documents with no clear purpose. Preserve useful evidence and accepted decisions during cleanup.
+
+Keep documentation close to the implementation it describes. Record verified, reusable findings in their authoritative location, such as a decision, contract, compatibility record, troubleshooting guide, test, skill or specification. Keep raw conversation logs out of the documentation.
 
 Use the [layered verification and independent review](#layered-verification-and-independent-review) pipeline and [MVP harness implementation](#mvp-harness-implementation) for documentation as well as code.
 
@@ -528,6 +536,8 @@ Recipes must remain independent of visual design.
 They may define observable states, actions, events, validation rules and behavior that can be consumed by a user interface.
 
 They must not require a particular screen layout, component library or design system.
+
+The initial recipes exclude ready-made screens, design systems and UI generation. An optional visual layer requires explicit approval of a future standard.
 
 ### What a recipe contains
 
@@ -765,6 +775,8 @@ Verification provides reproducible evidence that a capability behaves as describ
 
 Generating code or successfully compiling a project does not establish that its complete behavior is correct.
 
+Apply the same quality standards to generated and manually written code.
+
 ### Testing policy
 
 Test software correctness and agent integration effectiveness independently.
@@ -833,6 +845,8 @@ A verification record should identify, where applicable:
 - Known limitations.
 
 A result applies to the configuration and behavior that were tested.
+
+Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
 An untested configuration must be identified as unverified.
 
@@ -990,7 +1004,7 @@ A recipe must not treat device discovery or connection as proof of ownership.
 
 Agent instructions and external device responses must not be treated as authorization to bypass application security.
 
-Apply agent sandboxing where practical, secrets isolation, explicit tool permission boundaries, untrusted input handling, prompt injection resistance, protected policies and auditability of significant operations. Agents must not expand their own permissions or change protected policies without approval.
+Apply agent sandboxing where practical, secrets isolation, explicit tool permission boundaries, untrusted input handling, prompt injection resistance, protected policies and auditability of significant operations. Respect application and device authorization when running security checks. Agents must not expand their own permissions or change protected policies without approval.
 
 Sensitive operations should have explicit authorization boundaries.
 
@@ -1051,6 +1065,8 @@ Apply Continuous Compatibility, Upstream Monitoring, Automated Impact Analysis, 
 Monitor relevant Exact runtime, API and toolchain changes; Firebase SDKs, APIs and configuration; iOS, Swift and Xcode; Android SDK, Kotlin and Gradle; dependency versions, vulnerabilities and licenses. Include hardware firmware, protocols and vendor SDKs when hardware capabilities enter scope.
 
 Use the MVP GitHub Actions harness to detect relevant updates, identify affected modules and contracts, run targeted compatibility checks, and prepare scoped maintenance PRs when fixes are needed. Reuse deterministic checks, independent risk-based review and human approval boundaries. Update documentation and compatibility evidence after verification. Agents may diagnose and repair CI failures but must not weaken checks, alter protected policies or bypass release gates.
+
+When changing existing functionality, assess compatibility and update affected tests and capability metadata.
 
 Maintain machine-readable compatibility records at capability and configuration level. Distinguish Verified, Unverified, Incompatible and Revalidation Required; record Deprecated independently as a lifecycle designation so it does not erase compatibility evidence. Mark affected evidence for revalidation when upstream or implementation changes may invalidate it.
 
@@ -1159,6 +1175,10 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 
 The initial harness should be minimal, useful and progressively improved. Specific build tools, CI workflows, graph tooling, evaluation implementations and automated checks will be selected during technical discovery and harness design. The accepted principles do not imply that these tools are already implemented.
 
+Keep the repository usable without graph navigation tooling. Evaluate optional tools against the [navigation task in the backlog](BACKLOG.md#engineering-harness-follow-up).
+
+Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Schema, standard tooling and provider-independent verification. Vendor-specific integrations may supplement authoritative knowledge and should link to it. Compare agent performance with common tasks and acceptance criteria. Supporting every coding tool is outside the MVP requirements.
+
 ### Layered verification and independent review
 
 Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Reviewers should work in separate contexts where practical, and support significant findings with evidence. Multiple model providers are an optional experiment, not a requirement or a guarantee of independence.
@@ -1167,7 +1187,7 @@ Route reviews using protected rules based on the change scope, affected contract
 
 Return concise, schema-validated review results with reviewer identity or role, source revision, status, rule, severity, affected location, finding, evidence and required action where applicable. Bind results to the reviewed revision; invalidate affected results after subsequent changes. Deterministic policy rules evaluate mandatory checks and unresolved blocking findings, rather than asking an LLM to decide whether to bypass them. Review findings may require independent resolution or human judgment; semantic assessments are not deterministic.
 
-Protect quality policies, review routing, gate configuration and evaluation criteria from unilateral modification by implementation agents. Enforce separation of duties and existing human approval boundaries. The harness governs agents, not the reverse.
+Protect quality policies, review routing, gate configuration and evaluation criteria from unilateral modification by implementation agents. Reducing required checks or review scope and changing protected policies or accepted evaluation criteria requires approval. Enforce separation of duties and existing human approval boundaries. The harness governs agents, not the reverse.
 
 #### MVP harness implementation
 
@@ -1180,6 +1200,8 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Select concrete verification tools, LLM providers and models, thresholds, required reviewer combinations and review budgets experimentally using measured quality, cost and latency. This is the accepted implementation direction, not a claim that the harness is operational.
+
+Maintain reproducible bootstrap, build, lint, test and verification workflows.
 
 ### Specification policy
 
@@ -1270,6 +1292,8 @@ Use representative tasks with versioned starting environments, acceptance criter
 
 Establish a baseline before choosing quantitative targets. State a hypothesis, run a controlled experiment, repeat comparable evaluations, compare quality, cost and time, and adopt or reject the change based on evidence. Do not silently change evaluation criteria or claim unmeasured improvements. Keep benchmark tasks and results reproducible; protect evaluation integrity from implementation agents.
 
+Investigate the cause of recurring failures. Propose or add a focused regression test, eval, diagnostic, instruction or tooling improvement. Apply the baseline comparison where practical and record verified findings.
+
 ### Foundation decisions complete
 
 All six foundation areas are accepted: MVP Scope, Licensing and Ownership, Engineering Governance, Specification-driven Development, Quality Governance, and Success Criteria. This closes the foundation decision phase, not technical discovery or implementation.
@@ -1348,6 +1372,6 @@ Keep architecture decisions in this document while the project remains small.
 
 Introduce separate Architecture Decision Records when the number or complexity of decisions justifies them.
 
-Important decisions should document their context, rationale, alternatives and consequences.
+Document the context, rationale, alternatives and consequences of important decisions. For a significant architectural change, identify the affected decision, obtain approval before implementation and update the authoritative architecture documentation. Mark unresolved decisions and technical assumptions explicitly.
 
 Do not treat a working proposal as an accepted architectural decision without explicit approval.

@@ -62,4 +62,4 @@ These are planned or candidate delivery channels, not active integrations or man
 
 ## Maintenance
 
-Update this index whenever a public module, capability, recipe, skill or verification resource is introduced, moved or removed. Keep status and links consistent with the actual implementation. Do not present planned or unverified functionality as available.
+Update this index whenever a public module, capability, recipe, skill or verification resource is introduced, moved or removed, or its availability changes. Keep status and links consistent with the actual implementation. Do not present planned or unverified functionality as available.
