@@ -18,7 +18,7 @@ Open Mobile is in the architecture and specification phase. The Firebase-first M
 | [Capability Registry](ARCHITECTURE.md#3-capability-registry) | Capability discovery and metadata. |
 | [Agent Interface Standard](ARCHITECTURE.md#6-agent-interface-standard) | How agents consume Open Mobile resources. |
 | [Application Recipes](ARCHITECTURE.md#7-application-recipes) | Headless, reusable application features. |
-| [Verification Standard](ARCHITECTURE.md#9-verification-standard) | Tests, evidence and compatibility claims. |
+| [Verification Standard](ENGINEERING.md#verification-standard) | Tests, evidence and compatibility claims. |
 
 ## Integration workflow
 

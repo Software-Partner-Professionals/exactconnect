@@ -25,11 +25,11 @@ Mark tasks complete only after implementation and verification. P1 delivery chan
 
 - [ ] **OM-017 — Evaluate graph-based code and knowledge navigation tools.** Compare graph-based tools and simpler alternatives on representative repository tasks. Measure task success, retrieval accuracy, token use, latency, maintenance effort and portability. Adopt only if evidence shows meaningful improvement. No specific tool is selected; this is not an MVP release blocker.
 
-- [ ] **OM-019 — Implement the MVP engineering harness.** Follow the accepted [MVP harness implementation](ARCHITECTURE.md#mvp-harness-implementation): GitHub Actions, versioned quality rules, reusable verification scripts, independent reviewer Skills, structured JSON reports and protected merge/release rules. Select and validate tools, models and review thresholds experimentally; no custom multi-agent platform.
+- [ ] **OM-019 — Implement the MVP engineering harness.** Follow the accepted [MVP harness implementation](ENGINEERING.md#mvp-harness-implementation): GitHub Actions, versioned quality rules, reusable verification scripts, independent reviewer Skills, structured JSON reports and protected merge/release rules. Select and validate tools, models and review thresholds experimentally; no custom multi-agent platform.
 
 - [ ] **OM-020 — Implement initial compatibility and maintenance workflow.** Use the accepted [continuous maintenance policy](ARCHITECTURE.md#continuous-maintenance) for upstream monitoring, affected-module analysis, targeted compatibility tests, machine-readable evidence and reviewed maintenance PRs. Advanced automation remains a post-MVP candidate (OM-008).
 
-- [ ] **OM-021 — Establish evaluation baselines.** Define representative engineering and agent integration tasks, protected acceptance criteria, reproducible environments and metric definitions. Measure actual success, quality, cost, time and interventions before setting targets; extend measurement according to the accepted [success criteria](ARCHITECTURE.md#success-criteria-and-measurement).
+- [ ] **OM-021 — Establish evaluation baselines.** Define representative engineering and agent integration tasks, protected acceptance criteria, reproducible environments and metric definitions. Measure actual success, quality, cost, time and interventions before setting targets; extend measurement according to the accepted [success criteria](ENGINEERING.md#success-criteria-and-measurement).
 
 ## Post-MVP candidates
 
