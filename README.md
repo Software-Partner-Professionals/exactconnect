@@ -187,9 +187,7 @@ Create each directory when it has its first useful file.
 
 Open Mobile adopts an open-core model. All Firebase integrations are intended to be open source, with commercial use permitted regardless of organization size. Separate commercial modules and products may extend the ecosystem.
 
-Public Firebase SDKs, example code, recipe reference implementations, Agent Skills, manifests and technical specifications are intended to be released under Apache-2.0. Descriptive documentation and articles are intended to be released under CC-BY-4.0. Closed-source modules use commercial terms; the Open Mobile name and logo are subject to separate brand usage rules.
-
-See the [licensing and ownership policy](docs/ARCHITECTURE.md#licensing-boundaries-and-ownership). Applicable license texts and notices must be established before public distribution. This README does not itself grant a license.
+The [license and attribution notice](LICENSE.md) lists the applicable terms for the materials in this repository. Technical specifications and code examples use Apache-2.0. Descriptive documentation uses CC BY 4.0. See the [licensing and ownership policy](docs/ARCHITECTURE.md#licensing-boundaries-and-ownership) for planned module distribution and brand usage.
 
 ---
 
