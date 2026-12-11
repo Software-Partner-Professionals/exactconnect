@@ -66,6 +66,8 @@ It combines SDK capabilities, defines the feature's observable behavior and incl
 
 The application owns its screens and visual design.
 
+See the [Recipe Standard](docs/RECIPES.md) for behavior, contracts and examples.
+
 ### Agent Skills
 
 Reusable instructions that teach agents how to discover, install, configure, integrate, verify, troubleshoot and maintain Open Mobile capabilities.
@@ -160,6 +162,7 @@ Create each directory when it has its first useful file.
 | `AGENTS.md` | Repository-wide working instructions for AI agents. |
 | `docs/ARCHITECTURE.md` | Architecture, technical standards and design decisions. |
 | `docs/ENGINEERING.md` | Engineering workflow, specifications, verification, release and harness. |
+| `docs/RECIPES.md` | Proposed headless recipe standard, examples and delivery. |
 | `docs/ROADMAP.md` | Delivery stages, progress and next action. |
 | `docs/AGENT_RESOURCES.md` | Entry point for agents and developers integrating Open Mobile. |
 | `docs/specs/` | Feature and task specifications, acceptance criteria and progress. |

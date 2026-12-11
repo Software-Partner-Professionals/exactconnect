@@ -25,7 +25,7 @@ Open Mobile provides reusable mobile application capabilities for developers and
 | Investigate Exact or plan a proof of concept | [Roadmap](docs/ROADMAP.md#resume-here), [framework strategy](docs/ARCHITECTURE.md#framework-strategy), [open questions](docs/ARCHITECTURE.md#open-questions) |
 | Build or modify a module | [Module Standard](docs/ARCHITECTURE.md#2-module-standard), [Capability Registry](docs/ARCHITECTURE.md#3-capability-registry), local reference modules |
 | Change a public API | [Public API](docs/ARCHITECTURE.md#public-api), [contract-driven development](docs/ENGINEERING.md#contract-driven-development), [versioning and migrations](docs/ARCHITECTURE.md#13-distribution-versioning-and-maintenance), affected contracts |
-| Build a recipe | [Recipe Standard](docs/ARCHITECTURE.md#7-application-recipes), relevant capabilities and tests |
+| Build a recipe | [Recipe Standard](docs/RECIPES.md), relevant capabilities and tests |
 | Fix a bug | Local implementation, tests and known problems, then [testing policy](docs/ENGINEERING.md#testing-policy) |
 | Upgrade dependencies or maintain a module | [Continuous maintenance](docs/ARCHITECTURE.md#continuous-maintenance), [dependency governance](docs/ARCHITECTURE.md#security-principles-and-dependency-governance), compatibility records and changelog |
 | Create a skill | [Agent Experience](docs/ARCHITECTURE.md#5-agent-experience-ax), [Agent Skills](docs/ARCHITECTURE.md#agent-skills), [Agent Resources](docs/AGENT_RESOURCES.md) |
