@@ -1,8 +1,6 @@
 # Open Mobile — Architecture
 
-**Status:** Draft
-
-This document defines the architecture and proposed technical standards of Open Mobile.
+This document describes Open Mobile's system design and technical standards. The [decision index](#current-decisions) and [working proposals](#working-proposals) record the approval status of individual designs. See the [roadmap checkpoint](ROADMAP.md#current-checkpoint) for delivery status.
 
 Product vision, guiding principles and product scope are defined in [README.md](../README.md).
 
@@ -541,7 +539,7 @@ Minimize dependencies and justify new ones. Control build and test dependency ve
 
 MVP requirements: secret scanning, dependency vulnerability scanning, license scanning, applicable static application security testing (SAST), permission validation and automated vulnerability monitoring.
 
-Before public release, generate a software bill of materials (SBOM) and build provenance appropriate to the distributed artifacts, and prepare `SECURITY.md` with supported versions, private vulnerability reporting and coordinated disclosure procedures. Evaluate artifact signing during distribution design. Use fuzzing according to risk; external security audits are deferred.
+Before public release, complete the applicable MVP security checks above. Generate a software bill of materials (SBOM) and build provenance appropriate to the distributed artifacts and prepare `SECURITY.md` with supported versions, private vulnerability reporting and coordinated disclosure procedures. Evaluate artifact signing during distribution design. Apply risk-based fuzzing. External security audits are deferred.
 
 Triage vulnerability findings, assess affected modules and versions, prepare scoped fixes, run regression and compatibility checks, and obtain required review and release approval. Use established tools where practical; specific tools and severity-based release thresholds will be selected during harness and release design.
 
@@ -609,7 +607,7 @@ Monitor relevant Exact runtime, API and toolchain changes; Firebase SDKs, APIs a
 
 Use the MVP GitHub Actions harness to detect relevant updates, identify affected modules and contracts, run targeted compatibility checks, and prepare scoped maintenance PRs when fixes are needed. Reuse deterministic checks, independent risk-based review and human approval boundaries. Update documentation and compatibility evidence after verification. Agents may diagnose and repair CI failures but must not weaken checks, alter protected policies or bypass release gates.
 
-When changing existing functionality, assess compatibility and update affected tests and capability metadata.
+When changing existing functionality, assess compatibility and update affected tests and capability metadata. Document deprecations and migrations.
 
 Maintain machine-readable compatibility records at capability and configuration level. Distinguish Verified, Unverified, Incompatible and Revalidation Required; record Deprecated independently as a lifecycle designation so it does not erase compatibility evidence. Mark affected evidence for revalidation when upstream or implementation changes may invalidate it.
 
@@ -709,55 +707,57 @@ See the [roadmap and resume checkpoint](ROADMAP.md) for delivery stages, depende
 
 ### Current decisions
 
+Each status describes the design decision. Delivery, implementation and verification are tracked separately.
+
 | Decision | Status |
 | --- | --- |
-| SDK modules are independently usable. | Current direction |
-| Expo Exact is the initial framework target. | Current direction |
+| [Independently usable SDK modules](#architecture-constraints) | Current direction |
+| [Expo Exact as the initial framework target](#framework-strategy) | Current direction |
 | Recipes are [headless-first](RECIPES.md#headless-first). | Accepted |
 | [Engineering governance](ENGINEERING.md#engineering-governance): all eight areas are accepted. | Accepted |
-| Specification policy: Small Change, Feature and Architectural Change require proportionate preparation. | Accepted |
-| Common specification standard and separation of task specifications from machine-readable contracts. | Accepted |
-| Specification lifecycle with lightweight metadata, explicit approval boundaries and resumable progress. | Accepted |
-| Task decomposition: focused, independently verifiable tasks with explicit dependencies and resumable progress. | Accepted |
-| Contract-driven development: contract first, public/internal separation, contract tests, Semantic Versioning and approved breaking changes. | Accepted |
-| Traceability: stable identifiers, bidirectional links, impact analysis and verification evidence proportional to task complexity. | Accepted |
-| Specification-driven development: all six areas are accepted. | Accepted |
-| Three-level Definition of Done: Task Done, Module Done and Release Ready; completion requires applicable verification evidence. | Accepted |
-| Testing policy: risk-based software tests and independent Agent Evals, isolated Firebase test environments, and regression-first verification. | Accepted |
-| Mutation testing: incremental, risk-based test effectiveness analysis in the MVP harness; reporting first, baseline-driven thresholds later. | Accepted |
-| Architecture enforcement: executable architecture rules and incremental automated checks using existing tools where practical. | Accepted |
-| Verification levels V0–V5 and independent maturity levels M0–M2 / Deprecated; capability-level evidence, compatibility matrices and continuous revalidation. | Accepted |
-| Security and dependency governance: secure defaults, least privilege, supply-chain controls, agent isolation, security harness and public-release security artifacts. | Accepted |
-| Documentation quality: concise, actionable, version-aware documentation; deterministic checks, independent Documentation and Anti-Slop review, freshness and deduplication. | Accepted |
-| Release gates: mandatory evidence, revision-bound documentation and code review, immutable artifacts, provenance and human approval. | Accepted |
-| Layered verification: deterministic-first checks, risk-based independent agent review, commit-bound structured findings and protected quality policies. | Accepted |
-| MVP harness: GitHub Actions orchestration, versioned rules, verification scripts, reviewer Skills, JSON reports and protected merge/release rules; no custom multi-agent platform. | Accepted |
-| Compatibility and maintenance policy: upstream monitoring, impact analysis, machine-readable compatibility, targeted revalidation and reviewed maintenance PRs. | Accepted |
+| [Specification policy](ENGINEERING.md#specification-policy) | Accepted |
+| [Specification standard and document ownership](ENGINEERING.md#specification-standard) | Accepted |
+| [Specification lifecycle](ENGINEERING.md#specification-lifecycle) | Accepted |
+| [Task decomposition](ENGINEERING.md#task-decomposition) | Accepted |
+| [Contract-driven development](ENGINEERING.md#contract-driven-development) | Accepted |
+| [Traceability](ENGINEERING.md#traceability) | Accepted |
+| Specification-driven development, all six areas above | Accepted |
+| [Three-level Definition of Done](ENGINEERING.md#definition-of-done) | Accepted |
+| [Testing policy](ENGINEERING.md#testing-policy) | Accepted |
+| [Mutation testing](ENGINEERING.md#mutation-testing) | Accepted |
+| [Architecture enforcement](ENGINEERING.md#architecture-enforcement) | Accepted |
+| [Verification levels V0–V5](ENGINEERING.md#verification-levels) and independent [maturity levels M0–M2 / Deprecated](ENGINEERING.md#maturity-levels) | Accepted |
+| [Security and dependency governance](#12-security-and-privacy) | Accepted |
+| [Documentation quality and review](ENGINEERING.md#documentation-quality) | Accepted |
+| [Release gates](ENGINEERING.md#release-gates) | Accepted |
+| [Layered verification and independent review](ENGINEERING.md#layered-verification-and-independent-review) | Accepted |
+| [MVP engineering harness](ENGINEERING.md#mvp-harness-implementation) | Accepted |
+| [Compatibility and maintenance policy](#continuous-maintenance) | Accepted |
 | Quality governance: all eight areas are accepted. | Accepted |
-| Success criteria: engineering effectiveness, product quality, AX, adoption and baseline-first controlled improvement. | Accepted |
-| Foundation decisions: all six areas are accepted. | Accepted |
-| Discoverability by Design is a product principle and a public-module release requirement. | Accepted |
-| Open core with modular commercialization and the ten licensing and ownership principles in Section 13. | Accepted |
-| Licensing policy: Apache-2.0 for public technical assets, CC-BY-4.0 for descriptive documentation, commercial terms for closed modules and separate brand rules. | Accepted |
-| Firebase-first MVP: six P0 modules and six P1 extensions; BLE and physical-device integrations deferred. | Accepted |
+| [Success criteria and measurement](ENGINEERING.md#success-criteria-and-measurement) | Accepted |
+| [All six foundation areas](#foundation-decisions-complete) | Accepted |
+| [Discoverability by Design](#discoverability-by-design) as a product principle and public-module release requirement | Accepted |
+| [Open core, modular commercialization and ten ownership principles](#licensing-boundaries-and-ownership) | Accepted |
+| [Licensing policy](#accepted-licensing-policy) | Accepted |
+| [Firebase-first MVP](#14-initial-reference-implementations-and-mvp-scope), with hardware deferred | Accepted |
 | Visual design integration is outside the MVP. | Deferred |
 | Public documentation excludes confidential business strategy. | Accepted |
-| Native implementations should be reusable where practical. | Current direction |
-| Hardware compatibility claims require physical evidence. | Current direction |
+| [Reuse native implementations where practical](#framework-strategy) | Current direction |
+| [Physical evidence for hardware compatibility claims](ENGINEERING.md#verification-levels) | Current direction |
+| [Semantic Versioning for public releases](#versioning) | Accepted |
+| [Automated upstream maintenance](#continuous-maintenance) | Accepted initial scope |
 
 ### Working proposals
 
 | Proposal | Status |
 | --- | --- |
-| Machine-readable module manifests | Proposed |
-| Capability Registry | Proposed |
-| Knowledge Graph derived from manifests | Proposed |
-| Structured error and recovery contracts | Proposed |
-| Verification levels V0–V5 | Accepted; see [Verification levels](ENGINEERING.md#verification-levels) |
-| Hardware adapter standard | Proposed |
-| Agent evaluation methodology | Proposed |
-| Semantic Versioning | Accepted; see [Contract-driven development](ENGINEERING.md#contract-driven-development) |
-| Automated upstream maintenance | Accepted initial scope; see Continuous maintenance |
+| [Machine-readable module manifests](#proposed-module-manifest) | Proposed |
+| [Capability Registry](#3-capability-registry) | Proposed |
+| [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
+| [Structured error and recovery contracts](#error-design) | Proposed |
+| [Hardware adapter standard](#8-native-and-hardware-adapter-standard) | Proposed |
+| [Agent evaluation methodology](ENGINEERING.md#agent-evaluations) | Proposed |
+| [Recipe Standard](RECIPES.md) | Proposed |
 
 ### Open questions
 

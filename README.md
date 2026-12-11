@@ -99,7 +99,7 @@ An agent should be able to:
 - Diagnose failures and recover from known problems.
 - Safely maintain and upgrade integrations.
 
-See [Architecture](docs/ARCHITECTURE.md) for the proposed technical standards supporting Agent Experience.
+See [Agent Experience in Architecture](docs/ARCHITECTURE.md#5-agent-experience-ax) for the supporting technical standards.
 
 ## SDK, Capability, Recipe and Skill
 
@@ -148,7 +148,7 @@ The six foundation decision areas are accepted. See the [roadmap and resume chec
 
 The MVP is Firebase-first. Its core (P0) covers Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. Six additional Firebase integrations are planned as P1 extensions. See [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) for the approved priorities. BLE and other physical-device integrations are deferred beyond the MVP.
 
-Architecture, manifests and integration examples describe proposed designs unless explicitly marked as implemented and verified.
+The [decision index](docs/ARCHITECTURE.md#current-decisions) records approval status. [Working proposals](docs/ARCHITECTURE.md#working-proposals), illustrative manifests and integration examples describe designs under consideration. Implementation and verification have their own status and evidence.
 
 No platform or hardware compatibility claim should be inferred from an illustrative example.
 

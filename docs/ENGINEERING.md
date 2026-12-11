@@ -21,7 +21,7 @@ The initial harness should be minimal, useful and progressively improved. Specif
 
 Keep the repository usable without graph navigation tooling. Evaluate optional tools against the [navigation task in the backlog](BACKLOG.md#engineering-harness-follow-up).
 
-Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Schema, standard tooling and provider-independent verification. Vendor-specific integrations may supplement authoritative knowledge and should link to it. Compare agent performance with common tasks and acceptance criteria. Supporting every coding tool is outside the MVP requirements.
+Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Schema, standard tooling and provider-independent verification. Vendor-specific integrations may supplement authoritative knowledge. Duplicating or replacing authoritative knowledge in vendor-specific integrations is prohibited. Compare agent performance with common tasks and acceptance criteria. Supporting every coding tool is outside the MVP requirements.
 
 ## Architecture enforcement
 
@@ -37,7 +37,9 @@ Use deterministic-first verification: executable checks for build, tests, archit
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
-Return concise, schema-validated review results with reviewer identity or role, source revision, status, rule, severity, affected location, finding, evidence and required action where applicable. Bind results to the reviewed revision; invalidate affected results after subsequent changes. Deterministic policy rules evaluate mandatory checks and unresolved blocking findings, rather than asking an LLM to decide whether to bypass them. Review findings may require independent resolution or human judgment; semantic assessments are not deterministic.
+Return concise, schema-validated review results with reviewer identity or role, source revision, status, rule, severity, affected location, finding, evidence and required action where applicable. Every mandatory review requires a valid, current report with passing status and supporting evidence. Bind results to the reviewed revision. Resolve blockers, invalidate affected results after edits and repeat the affected checks.
+
+Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
 Protect quality policies, review routing, gate configuration and evaluation criteria from unilateral modification by implementation agents. Reducing required checks or review scope and changing protected policies or accepted evaluation criteria requires approval. Enforce separation of duties and existing human approval boundaries. The harness governs agents, not the reverse.
 
@@ -165,16 +167,13 @@ Completion is evaluated at three distinct levels. Apply requirements proportiona
 
 ### Level 3 — Release Ready
 
-The module must meet Level 2 and the following applicable release requirements:
+The module must meet [Level 2 — Module Done](#level-2--module-done) and the following applicable release requirements:
 
 - Public API and capability descriptions are documented.
 - Public modules satisfy applicable Discoverability by Design requirements: English documentation, machine-readable metadata, verified examples, discoverable Agent Skills and links from Agent Resources.
 - Installation has been tested in a clean application.
 - Required configuration and permissions are documented.
-- Applicable unit and integration tests pass.
-- Working examples are verified.
-- Known limitations are documented.
-- Errors and recovery behavior are documented.
+- Known limitations, errors and recovery behavior are documented.
 - Platform compatibility claims have supporting evidence.
 - Hardware compatibility claims have physical test evidence.
 - Applicable agent integration tasks have been evaluated.
@@ -241,7 +240,7 @@ Track module maturity independently of verification levels.
 | M2 — Stable | Verified SDK with a stable public contract, complete documentation and compatibility policy. |
 | Deprecated | Module being withdrawn with a documented migration path. |
 
-Assign maturity based on evidence and applicable Definition of Done and release requirements. Do not infer maturity solely from a verification level. Maintain compatibility matrices at capability and configuration level; distinguish verified, unverified and known incompatible configurations. Revalidate affected claims after relevant changes. Physical evidence is required for hardware-dependent compatibility claims, not a universal prerequisite for all modules.
+Assign maturity based on evidence and applicable Definition of Done and release requirements. Do not infer maturity solely from a verification level. Maintain compatibility matrices at capability and configuration level. An unverified configuration has no compatibility verdict. Classify it as verified or incompatible only when evidence supports that status. Revalidate affected claims after relevant changes. Physical evidence is required for hardware-dependent compatibility claims, not a universal prerequisite for all modules.
 
 ### Verification evidence
 
@@ -397,9 +396,9 @@ Use the [layered verification and independent review](#layered-verification-and-
 | Semantic quality and freshness | Independent Documentation Reviewer checks factual accuracy against code, contracts, tests and versions, clarity, completeness and actionable guidance. |
 | Anti-slop and redundancy | Independent Anti-Slop Reviewer identifies filler, unnecessary complexity, semantic duplicates and obsolete content; recommend precise edits, consolidation or removal. |
 
-Run deterministic checks first, then independent semantic reviews in separate contexts where practical. For documentation-only PRs, use Documentation and Anti-Slop review roles; add Specification, Architecture, Test or Security review when changes affect their domains. Review evidence and challenge unsupported claims or inconsistent findings for significant changes. Reviewers assess content quality, not whether AI authored it.
+Follow the [common review sequence](#layered-verification-and-independent-review), starting with deterministic checks. Documentation-only PRs require independent Documentation and Anti-Slop reviewers. Add Specification, Architecture, Test or Security reviewers when changes affect their domains. Review evidence and challenge unsupported claims or inconsistent findings for significant changes. Assess content quality regardless of authorship.
 
-Bind concise, evidence-backed findings to the reviewed revision using the common structured review format. Resolve blocking findings and re-run affected checks after edits. Treat heuristic duplication, size and staleness warnings as signals for review, not proof of defects. Periodically prune and consolidate documentation, preserving accepted decisions and evidence. Start with Markdown, manifests, tests and simple checks; select tools, thresholds and risk-based review budgets during harness design.
+Treat heuristic duplication, size and staleness warnings as signals for review. Verify them before treating them as defects. Periodically prune and consolidate documentation, preserving accepted decisions and evidence. Start with Markdown, manifests, tests and simple checks. Select tools, thresholds and risk-based review budgets during harness design.
 
 ## Release gates
 
@@ -409,10 +408,10 @@ Use focused PRs, applicable automated checks and independent review, then verify
 
 ### Documentation gate
 
-Treat documentation as part of the merge and release candidate, not a separate post-release task. Use the [documentation verification layers](#documentation-verification-layers) and protected risk-based review routing to require applicable deterministic checks and independent semantic reviews of affected documentation and code changes.
+Include documentation in the merge and release candidate. Apply the [documentation verification layers](#documentation-verification-layers) and [protected review routing and report requirements](#layered-verification-and-independent-review) to affected documentation and code changes.
 
-For public API or capability changes, verify the corresponding contracts, documentation, examples, manifests, skills, recipes, compatibility evidence and Agent Resources. Review the release candidate against its actual version and packaged contents. Missing or failed mandatory checks, stale or unsupported compatibility claims, and unresolved blocking review findings prevent the applicable merge or release. A valid structured report with a passing status and supporting evidence is required for every mandatory review; absent, malformed or outdated reports do not count as passes.
+For public API or capability changes, verify the corresponding contracts, documentation, examples, manifests, skills, recipes, compatibility evidence and Agent Resources. Review the release candidate against its actual version and packaged contents. Missing, blocked or failed mandatory checks, stale or unsupported compatibility claims, and unresolved blocking review findings prevent the applicable merge or release.
 
-Use revision-bound findings and re-run affected checks after corrections. The deterministic policy engine evaluates required statuses and unresolved findings; disagreements about semantic findings are resolved through independent review or human judgment, not a majority vote or an implementation agent's self-approval. Apply existing human approval boundaries and the limited direct-main exception for explicitly requested minor documentation changes.
+Apply existing human approval boundaries and the limited direct-main exception for explicitly requested minor documentation changes.
 
 Do not allow agents to approve their own releases or bypass protected checks. Use GitHub Actions and protected merge and release rules as specified in the [MVP harness implementation](#mvp-harness-implementation). Select individual verification tools, review routing rules, severity criteria, thresholds and distribution mechanisms during harness design.
