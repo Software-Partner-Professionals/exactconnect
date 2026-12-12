@@ -281,7 +281,7 @@ A verification record should identify, where applicable:
 - Supporting logs or artifacts.
 - Known limitations.
 
-Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, link to a publicly readable result and the executed test or a reproducible procedure at the tested revision. If artifacts are private, publish a sanitized record and reproducible steps. Withhold the public claim if the evidence cannot be shared safely.
+Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, verify without privileged access that contributors can read both the result and the executed test or equivalent reproducible steps at the tested revision. If the result, test source or supporting artifacts are private, publish a sanitized result and public steps that reproduce the check. Withhold the public claim if either cannot be shared safely.
 
 Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
