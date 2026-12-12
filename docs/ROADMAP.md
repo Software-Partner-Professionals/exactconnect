@@ -13,15 +13,15 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 
 | Stage | Scope and exit condition | Status |
 | --- | --- | --- |
-| Foundation Decisions | Accept MVP scope, licensing, engineering governance, specification-driven development, quality governance and success criteria. | Completed |
-| Technical Discovery | Inspect actual Exact and Firebase APIs, native SDKs, toolchains and external module packaging mechanisms. Record evidence, constraints and open questions. | Next |
-| Proof of Concept | Validate packaging, registration, integration and distribution of an external native module in Exact on the target platforms. Document failures and feasibility limitations. | Pending |
-| Technical Architecture | Refine module boundaries, contracts, packaging and verification design using discovery and PoC evidence. Obtain required architectural approvals. | Pending |
-| Engineering Harness | Implement the [GitHub Actions harness](ENGINEERING.md#mvp-harness-implementation) with reproducible checks, independent PR review, GitHub threads for fixes, JSON reports for automated checks, protected gates and baseline evaluations (OM-019, OM-021). | Pending |
-| MVP Implementation | Deliver approved Firebase P0 modules and applicable recipes, examples, skills, tests and compatibility records. Track P1 extensions separately according to the approved MVP scope. | Pending |
-| Product Validation | Verify the applicable Definition of Done, compatibility, security, clean installation, Agent Evals and benchmark results. Resolve blocking findings. | Pending |
-| Public Release | Complete release gates, licensing and discovery requirements, obtain human approval, publish and verify the actual artifacts. | Pending |
-| Continuous Improvement | Monitor upstream changes, maintain compatibility, prepare reviewed fixes and improve the product and harness from measured outcomes (OM-020). Start maintenance incrementally as modules become available. | Ongoing after release |
+| 1. Foundation Decisions | Accept MVP scope, licensing, engineering governance, specification-driven development, quality governance and success criteria. | Completed |
+| 2. Technical Discovery | Inspect actual Exact and Firebase APIs, native SDKs, toolchains and external module packaging mechanisms. Record evidence, constraints and open questions. | Next |
+| 3. Proof of Concept | Validate packaging, registration, integration and distribution of an external native module in Exact on the target platforms. Document failures and feasibility limitations. | Pending |
+| 4. Technical Architecture | Refine module boundaries, contracts, packaging and verification design using discovery and PoC evidence. Obtain required architectural approvals. | Pending |
+| 5. Engineering Harness | Implement the accepted GitHub Actions harness, reproducible checks, independent review, structured JSON reports, protected gates and baseline evaluations. | Pending |
+| 6. MVP Implementation | Deliver approved Firebase P0 modules and applicable recipes, examples, skills, tests and compatibility records. Track P1 extensions separately according to the approved MVP scope. | Pending |
+| 7. Product Validation | Verify the applicable Definition of Done, compatibility, security, clean installation, Agent Evals and benchmark results. Resolve blocking findings. | Pending |
+| 8. Public Release | Complete release gates, licensing and discovery requirements, obtain human approval, publish and verify the actual artifacts. | Pending |
+| 9. Continuous Improvement | Monitor upstream changes, maintain compatibility, prepare reviewed fixes and improve the product and harness from measured outcomes. Start maintenance incrementally as modules become available. | Ongoing after release |
 
 ## Resume here
 

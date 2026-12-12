@@ -54,7 +54,7 @@ Not every module requires a native implementation, a framework adapter or a reci
 - Modules must be independently usable.
 - Shared infrastructure should remain minimal.
 - Modules should use the mechanisms provided by the target framework where appropriate.
-- Do not duplicate functionality, including framework responsibilities, without a demonstrated need.
+- Open Mobile should not duplicate framework responsibilities without a demonstrated need.
 - Native implementations should remain reusable across frameworks where practical.
 - Local functionality should not depend on Open Mobile-hosted services unless the capability explicitly requires them.
 - Visual design must remain independent of application functionality.
