@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review for every PR](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
+| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -56,7 +56,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- PR review status and threads tied to the reviewed commits. Validate JSON reports for all automated checks against versioned schemas and bind them to the tested revision.
+- PR review status and threads tied to the reviewed commits. Validate all automated verification reports from the harness against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
