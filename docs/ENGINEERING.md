@@ -35,13 +35,15 @@ Start with existing tools, linters, schema validators, architecture tests and sm
 
 Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Support significant findings with evidence.
 
-SPP maintainers arrange four independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details and credentials out of public discussions.
+Software Partner Professionals (SPP) maintainers arrange four independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details, session identifiers and credentials out of public discussions.
 
 Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
-Return concise, schema-validated review results with reviewer identity or role, provider, exact model version, repository, base and head commits, status, rule, severity, affected location, finding, evidence and required action where applicable. Every mandatory review requires a valid, current report with passing status and supporting evidence. Bind results to the reviewed revision. Resolve blockers, invalidate affected results after edits and repeat the affected checks.
+Maintainers post one GitHub review thread per distinct, actionable finding. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
+
+Keep a short review status on the PR for the current base and head. Identify each provider, exact model, specialist role and outcome. Do not create standalone review reports or empty threads. Missing, failed or stale reviews and unresolved blockers prevent merge. Repeat affected checks after edits.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
@@ -54,7 +56,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- Structured JSON review and verification reports, validated against versioned schemas and bound to the reviewed revision.
+- Revision-bound PR review status and threads, plus schema-validated JSON results for automated checks.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
@@ -412,7 +414,7 @@ Use focused PRs, applicable automated checks and independent review, then verify
 
 ### Documentation gate
 
-Include documentation in the merge and release candidate. Apply the [documentation verification layers](#documentation-verification-layers) and [protected review routing and report requirements](#layered-verification-and-independent-review) to affected documentation and code changes.
+Include documentation in the merge and release candidate. Apply the [documentation verification layers](#documentation-verification-layers) and [protected review routing and thread requirements](#layered-verification-and-independent-review) to affected documentation and code changes.
 
 For public API or capability changes, verify the corresponding contracts, documentation, examples, manifests, skills, recipes, compatibility evidence and Agent Resources. Review the release candidate against its actual version and packaged contents. Missing, blocked or failed mandatory checks, stale or unsupported compatibility claims, and unresolved blocking review findings prevent the applicable merge or release.
 
