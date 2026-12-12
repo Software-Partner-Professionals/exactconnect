@@ -32,7 +32,7 @@ Maintainers coordinate changes to shared rules and contracts.
 1. Identify the affected repositories and the approved decision or versioned contract. Resolve conflicts against that source. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
 2. Before implementing public behavior, link to its governing public definition. If it is unavailable, obtain any required approval and publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access.
 3. Compare the affected sections at specific commits. Check whether the same example requires the same approval, observable behavior and evidence in each repository. Record revisions, justified differences and the next action in the tracking task.
-4. Before the first public push and each update, inspect the outgoing diff, commit messages, PR text, links and evidence for private references, credentials, confidential plans and session data. Remove sensitive material before publication. Include public acceptance criteria and reproducible results on the PR.
+4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
 5. Review each PR on its own revisions. Track checks separately and keep the shared task open until every affected repository is verified.
 
 ## Architecture enforcement
