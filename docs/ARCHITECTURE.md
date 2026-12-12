@@ -52,9 +52,10 @@ flowchart TD
 ```
 
 Applications and agents can use SDK modules directly or through recipes.
-Skills help agents find modules in the capability registry. A module can use
-a framework adapter and native code to access platform APIs, vendor SDKs or
-devices. Verification covers recipes, modules and native implementations.
+Skills guide agents through recipes and help them find modules in the
+capability registry. A module can use a framework adapter and native code to
+access platform APIs, vendor SDKs or devices. Verification covers recipes,
+modules and native implementations.
 
 These layers represent responsibilities rather than mandatory runtime dependencies.
 
