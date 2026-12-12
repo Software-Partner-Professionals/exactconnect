@@ -33,7 +33,11 @@ Start with existing tools, linters, schema validators, architecture tests and sm
 
 ## Layered verification and independent review
 
-Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Reviewers should work in separate contexts where practical, and support significant findings with evidence. Multiple model providers are an optional experiment, not a requirement or a guarantee of independence.
+Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Support significant findings with evidence.
+
+SPP maintainers arrange four independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details and credentials out of public discussions.
+
+Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
@@ -53,7 +57,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Structured JSON review and verification reports, validated against versioned schemas and bound to the reviewed revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
-Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Select concrete verification tools, LLM providers and models, thresholds, required reviewer combinations and review budgets experimentally using measured quality, cost and latency. This is the accepted implementation direction, not a claim that the harness is operational.
+Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
 
 Maintain reproducible bootstrap, build, lint, test and verification workflows.
 
