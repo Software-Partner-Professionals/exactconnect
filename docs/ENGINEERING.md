@@ -33,7 +33,7 @@ Maintainers coordinate changes to shared rules and contracts.
 2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
 3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
 4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
-5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits from the tracking task. Track checks separately and keep the task open until every affected repository is verified.
+5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits in a maintainer-only tracking task. Keep private references there. In public tasks, provide only public links and a self-contained summary of the outcome. Track checks separately and keep the task open until every affected repository is verified.
 
 ## Architecture enforcement
 
@@ -281,7 +281,7 @@ A verification record should identify, where applicable:
 - Supporting logs or artifacts.
 - Known limitations.
 
-Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, verify without privileged access that contributors can read both the result and the executed test or equivalent reproducible steps at the tested revision. If the result, test source or supporting artifacts are private, publish a sanitized result and public steps that reproduce the check. Withhold the public claim if either cannot be shared safely.
+Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, link to the public result and the executed test or equivalent steps at the tested revision. Document the setup, prerequisites and test data. Verify from a public checkout that contributors can read the result and reproduce the check without privileged access. If any result, test, fixture or infrastructure is private, publish a sanitized result and verify an equivalent procedure with accessible dependencies. Withhold the claim if safe public reproduction is impossible.
 
 Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
