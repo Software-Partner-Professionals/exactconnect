@@ -386,11 +386,22 @@ Use the [layered verification and independent review](#layered-verification-and-
 
 ### Diagrams
 
-Use Mermaid by default for diagrams and schematics in Markdown. Put the editable source in a fenced `mermaid` block next to the text it illustrates. Summarize the diagram in prose for readers without a renderer.
+Use Mermaid by default for diagrams and schematics in Markdown. Put the
+editable source in a fenced `mermaid` block next to the text it illustrates.
+Summarize the diagram in prose for readers without a renderer.
 
-Start from the [architecture flowchart](ARCHITECTURE.md#architectural-layers) for relationships or the [authentication state diagram](RECIPES.md#state-contract) for transitions. Give each diagram a short `accTitle` and an `accDescr` that explains what the arrows mean.
+Start from the [architecture flowchart](ARCHITECTURE.md#architectural-layers)
+for relationships or the [authentication state diagram](RECIPES.md#state-contract)
+for transitions. Give each diagram a short `accTitle` and an `accDescr` that
+explains what the arrows mean.
 
-Check that labels are legible and arrows match the text in [GitHub’s Markdown preview](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams#creating-mermaid-diagrams) or a local render. To preview the authentication example locally, install [Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) and run this from the repository root.
+Check that labels are legible and arrows match the text in
+[GitHub’s Markdown preview][preview] or a local render. To preview the
+authentication example locally, install
+[Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) and run this from
+the repository root.
+
+[preview]: https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams#creating-mermaid-diagrams
 
 ```sh
 preview=$(mktemp -d) &&

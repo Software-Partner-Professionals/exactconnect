@@ -74,12 +74,19 @@ The platforms below are proposed targets.
 
 On startup the app observes `restoring`, followed by `signedIn` or `signedOut`.
 
-In this proposal, signing in switches the state to `signedIn` and signing out returns it to `signedOut`. A failed sign-in exposes an authentication error and leaves the user signed out.
+In this proposal, signing in changes the state to `signedIn` and signing out
+returns it to `signedOut`. A failed sign-in exposes an authentication error
+and leaves the user signed out.
 
 ```mermaid
 stateDiagram-v2
     accTitle: Proposed authentication states
-    accDescr: After startup, restoring a session or signing in leads to signedIn. The loop on signedOut shows that a failed sign-in leaves the state unchanged.
+    accDescr {
+        Startup ends in signedIn if a session is restored, otherwise
+        signedOut. A successful sign-in leads to signedIn. A failed
+        attempt reports an error and stays in signedOut. Signing out
+        returns to signedOut.
+    }
     [*] --> restoring
     restoring --> signedIn: Session restored
     restoring --> signedOut: No session restored
