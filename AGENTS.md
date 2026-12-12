@@ -21,9 +21,10 @@ Open Mobile provides reusable mobile application capabilities for developers and
 | Task | Read first |
 | --- | --- |
 | Check product scope or find planned work | [README](README.md), [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope), [backlog](docs/BACKLOG.md) |
+| Change a shared rule or contract | [Shared standards across repositories](docs/ENGINEERING.md#shared-standards-across-repositories), [decision management](docs/ARCHITECTURE.md#decision-management) |
 | Write or decompose a specification | [Specification policy](docs/ENGINEERING.md#specification-policy), [standard](docs/ENGINEERING.md#specification-standard), [task decomposition](docs/ENGINEERING.md#task-decomposition) |
 | Investigate Exact or plan a proof of concept | [Roadmap](docs/ROADMAP.md#resume-here), [framework strategy](docs/ARCHITECTURE.md#framework-strategy), [open questions](docs/ARCHITECTURE.md#open-questions) |
-| Build or modify a module | [Module Standard](docs/ARCHITECTURE.md#2-module-standard), [Capability Registry](docs/ARCHITECTURE.md#3-capability-registry), local reference modules |
+| Build or modify a module | [Module Standard](docs/ARCHITECTURE.md#2-module-standard), [Capability Registry](docs/ARCHITECTURE.md#3-capability-registry), [implementation and verification](docs/ENGINEERING.md#implementing-a-capability), local reference modules |
 | Change a public API | [Public API](docs/ARCHITECTURE.md#public-api), [contract-driven development](docs/ENGINEERING.md#contract-driven-development), [versioning and migrations](docs/ARCHITECTURE.md#13-distribution-versioning-and-maintenance), affected contracts |
 | Build a recipe | [Recipe Standard](docs/RECIPES.md), relevant capabilities and tests |
 | Fix a bug | Local implementation, tests and known problems, then [testing policy](docs/ENGINEERING.md#testing-policy) |
@@ -32,4 +33,4 @@ Open Mobile provides reusable mobile application capabilities for developers and
 | Publish or update integration resources | [Discoverability by Design](docs/ARCHITECTURE.md#discoverability-by-design), [Agent Resources](docs/AGENT_RESOURCES.md) |
 | Audit or update documentation | [Documentation quality and review](docs/ENGINEERING.md#documentation-quality), [documentation gate](docs/ENGINEERING.md#documentation-gate) |
 | Work on the harness or Agent Evals | [Architecture enforcement](docs/ENGINEERING.md#architecture-enforcement), [MVP harness](docs/ENGINEERING.md#mvp-harness-implementation), [Agent Evaluations](docs/ENGINEERING.md#agent-evaluations), [measurement](docs/ENGINEERING.md#success-criteria-and-measurement) |
-| Prepare a release | [Release Ready](docs/ENGINEERING.md#level-3--release-ready), [verification](docs/ENGINEERING.md#verification-standard), [security](docs/ARCHITECTURE.md#12-security-and-privacy), [release gates](docs/ENGINEERING.md#release-gates), [P0 Discovery Checklist](docs/BACKLOG.md#open-mobile--discovery-checklist-p0) |
+| Prepare a release | [Release Ready](docs/ENGINEERING.md#level-3--release-ready), [verification](docs/ENGINEERING.md#verification-standard), [security](docs/ARCHITECTURE.md#12-security-and-privacy), [distribution and versioning](docs/ARCHITECTURE.md#13-distribution-versioning-and-maintenance), [release gates](docs/ENGINEERING.md#release-gates), [P0 Discovery Checklist](docs/BACKLOG.md#open-mobile--discovery-checklist-p0) |

@@ -1,6 +1,6 @@
 # Open Mobile — Recipe Standard
 
-**Recipe Standard · Working proposal.**
+**[Headless-first](ARCHITECTURE.md#current-decisions) is an accepted requirement.** The rest of this standard is a working proposal.
 
 See [Application Recipes](../README.md#application-recipes) for the product definition and [Architectural layers](ARCHITECTURE.md#architectural-layers) for how recipes fit into the system.
 

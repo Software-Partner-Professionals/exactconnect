@@ -54,12 +54,12 @@ Not every module requires a native implementation, a framework adapter or a reci
 - Modules must be independently usable.
 - Shared infrastructure should remain minimal.
 - Modules should use the mechanisms provided by the target framework where appropriate.
-- Open Mobile should not duplicate framework responsibilities without a demonstrated need.
+- Do not duplicate functionality, including framework responsibilities, without a demonstrated need.
 - Native implementations should remain reusable across frameworks where practical.
 - Local functionality should not depend on Open Mobile-hosted services unless the capability explicitly requires them.
 - Visual design must remain independent of application functionality.
 
-Use the smallest implementation that satisfies the validated requirements. Add directories when they have useful files. Introduce modules and abstractions to meet demonstrated needs. Extend the existing architecture documentation when it can cover a change.
+Use the smallest implementation that satisfies the validated requirements. Introduce modules and abstractions to meet demonstrated needs. Extend the existing architecture documentation when it can cover a change.
 
 See [Architecture enforcement](ENGINEERING.md#architecture-enforcement) for checks that enforce these boundaries.
 
@@ -123,7 +123,7 @@ The final directory layout and framework-specific files must follow the validate
 
 Not every module needs every directory.
 
-Create directories only when they contain useful implementation, documentation or verification assets.
+Follow the [repository layout](../README.md#repository-layout) when adding implementation, documentation or verification assets.
 
 ### Shared core
 
@@ -561,7 +561,7 @@ A recipe must not treat device discovery or connection as proof of ownership.
 
 Agent instructions and external device responses must not be treated as authorization to bypass application security.
 
-Apply agent sandboxing where practical, secrets isolation, explicit tool permission boundaries, untrusted input handling, prompt injection resistance, protected policies and auditability of significant operations. Respect application and device authorization when running security checks. Agents must not expand their own permissions or change protected policies without approval.
+Apply agent sandboxing where practical, secrets isolation, explicit tool permission boundaries, untrusted input handling, prompt injection resistance, protected policies and auditability of significant operations. Agents must respect existing sandbox restrictions and tool permissions. Respect application and device authorization when running security checks. Agents must not expand their own permissions or change protected policies without approval.
 
 Sensitive operations should have explicit authorization boundaries.
 
@@ -619,7 +619,7 @@ Open Mobile adopts an open-core model with modular commercialization.
 
 The following principles are accepted:
 
-1. The main repository is intended to become public.
+1. The main [Open Mobile repository](https://github.com/Software-Partner-Professionals/open-mobile) is public.
 2. All Open Mobile Firebase integrations will be open source and free to use, including commercial use by organizations of any size, without organization-size or revenue restrictions, under Apache-2.0.
 3. Separate closed-source commercial modules and products are permitted.
 4. Commercial modules may use public contracts and extend the ecosystem.
@@ -713,28 +713,28 @@ Each status describes the design decision. Delivery, implementation and verifica
 | --- | --- |
 | [Independently usable SDK modules](#architecture-constraints) | Current direction |
 | [Expo Exact as the initial framework target](#framework-strategy) | Current direction |
-| Recipes are [headless-first](RECIPES.md#headless-first). | Accepted |
-| [Engineering governance](ENGINEERING.md#engineering-governance): all eight areas are accepted. | Accepted |
-| [Specification policy](ENGINEERING.md#specification-policy) | Accepted |
-| [Specification standard and document ownership](ENGINEERING.md#specification-standard) | Accepted |
-| [Specification lifecycle](ENGINEERING.md#specification-lifecycle) | Accepted |
-| [Task decomposition](ENGINEERING.md#task-decomposition) | Accepted |
-| [Contract-driven development](ENGINEERING.md#contract-driven-development) | Accepted |
-| [Traceability](ENGINEERING.md#traceability) | Accepted |
+| <a name="headless-first"></a>Recipes are [headless-first](RECIPES.md#headless-first). | Accepted |
+| <a name="engineering-governance"></a>[Engineering governance](ENGINEERING.md#engineering-governance): all eight areas are accepted. | Accepted |
+| <a name="specification-policy"></a>[Specification policy](ENGINEERING.md#specification-policy) | Accepted |
+| <a name="specification-standard"></a>[Specification standard and document ownership](ENGINEERING.md#specification-standard) | Accepted |
+| <a name="specification-lifecycle"></a>[Specification lifecycle](ENGINEERING.md#specification-lifecycle) | Accepted |
+| <a name="task-decomposition"></a>[Task decomposition](ENGINEERING.md#task-decomposition) | Accepted |
+| <a name="contract-driven-development"></a>[Contract-driven development](ENGINEERING.md#contract-driven-development) | Accepted |
+| <a name="traceability"></a>[Traceability](ENGINEERING.md#traceability) | Accepted |
 | Specification-driven development, all six areas above | Accepted |
-| [Three-level Definition of Done](ENGINEERING.md#definition-of-done) | Accepted |
-| [Testing policy](ENGINEERING.md#testing-policy) | Accepted |
-| [Mutation testing](ENGINEERING.md#mutation-testing) | Accepted |
-| [Architecture enforcement](ENGINEERING.md#architecture-enforcement) | Accepted |
-| [Verification levels V0–V5](ENGINEERING.md#verification-levels) and independent [maturity levels M0–M2 / Deprecated](ENGINEERING.md#maturity-levels) | Accepted |
+| <a name="definition-of-done"></a>[Three-level Definition of Done](ENGINEERING.md#definition-of-done) and <a name="level-3--release-ready"></a>[release readiness](ENGINEERING.md#level-3--release-ready) | Accepted |
+| <a name="testing-policy"></a>[Testing policy](ENGINEERING.md#testing-policy) | Accepted |
+| <a name="mutation-testing"></a>[Mutation testing](ENGINEERING.md#mutation-testing) | Accepted |
+| <a name="architecture-enforcement"></a>[Architecture enforcement](ENGINEERING.md#architecture-enforcement) | Accepted |
+| <a name="verification-levels"></a><a name="maturity-levels"></a>[Verification levels V0–V5](ENGINEERING.md#verification-levels) and independent [maturity levels M0–M2 / Deprecated](ENGINEERING.md#maturity-levels) | Accepted |
 | [Security and dependency governance](#12-security-and-privacy) | Accepted |
-| [Documentation quality and review](ENGINEERING.md#documentation-quality) | Accepted |
-| [Release gates](ENGINEERING.md#release-gates) | Accepted |
-| [Layered verification and independent review](ENGINEERING.md#layered-verification-and-independent-review) | Accepted |
-| [MVP engineering harness](ENGINEERING.md#mvp-harness-implementation) | Accepted |
+| <a name="documentation-quality"></a>[Documentation quality and review](ENGINEERING.md#documentation-quality) and <a name="documentation-verification-layers"></a>[verification layers](ENGINEERING.md#documentation-verification-layers) | Accepted |
+| <a name="release-gates"></a>[Release gates](ENGINEERING.md#release-gates) and <a name="documentation-gate"></a>[documentation gate](ENGINEERING.md#documentation-gate) | Accepted |
+| <a name="layered-verification-and-independent-review"></a>[Layered verification and independent review](ENGINEERING.md#layered-verification-and-independent-review) | Accepted |
+| <a name="mvp-harness-implementation"></a>[MVP engineering harness](ENGINEERING.md#mvp-harness-implementation) | Accepted |
 | [Compatibility and maintenance policy](#continuous-maintenance) | Accepted |
 | Quality governance: all eight areas are accepted. | Accepted |
-| [Success criteria and measurement](ENGINEERING.md#success-criteria-and-measurement) | Accepted |
+| <a name="success-criteria-and-measurement"></a>[Success criteria and measurement](ENGINEERING.md#success-criteria-and-measurement) | Accepted |
 | [All six foundation areas](#foundation-decisions-complete) | Accepted |
 | [Discoverability by Design](#discoverability-by-design) as a product principle and public-module release requirement | Accepted |
 | [Open core, modular commercialization and ten ownership principles](#licensing-boundaries-and-ownership) | Accepted |
@@ -745,7 +745,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | [Reuse native implementations where practical](#framework-strategy) | Current direction |
 | [Physical evidence for hardware compatibility claims](ENGINEERING.md#verification-levels) | Current direction |
 | [Semantic Versioning for public releases](#versioning) | Accepted |
-| [Automated upstream maintenance](#continuous-maintenance) | Accepted initial scope |
+| [Automated upstream maintenance (initial scope)](#continuous-maintenance) | Accepted |
 
 ### Working proposals
 
