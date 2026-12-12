@@ -30,8 +30,8 @@ For a given capability, keep approval boundaries, public contracts, observable b
 Maintainers coordinate changes to shared rules and contracts.
 
 1. Identify the affected repositories and the approved decision or versioned contract. Resolve conflicts against that source. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
-2. Before implementing public behavior, link to its governing public definition. If it is unavailable, obtain any required approval and publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access.
-3. Compare the affected sections at specific commits. Check whether the same example requires the same approval, observable behavior and evidence in each repository. Record revisions, justified differences and the next action in the tracking task.
+2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
+3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicting requirements before implementation. Record both revisions, justified differences and the next action in the tracking task.
 4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
 5. Review each PR on its own revisions. Track checks separately and keep the shared task open until every affected repository is verified.
 
@@ -125,7 +125,9 @@ Use Markdown specifications, GitHub Issues, pull requests, task-scoped branches 
 
 ## Contract-driven development
 
-Define public contracts before implementation and parallel work. Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
+Before implementation or parallel work, link to the authoritative public contract. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access.
+
+Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
 
 Public contracts are documented, versioned and tested. Internal interfaces are implementation details and are not stable extension points for consumers. Native implementations must satisfy common behavioral guarantees and document unavoidable platform differences. Verify implementations through contract tests.
 
@@ -133,7 +135,7 @@ Use Semantic Versioning for public releases. Breaking public contract changes re
 
 ### Implementing a capability
 
-1. Start with one observable outcome from the [public contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
+1. Verify [public access to the contract](#contract-driven-development) and select one observable outcome. Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
 2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
 3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission, grant it and verify that retrying an otherwise valid operation succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
 4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.

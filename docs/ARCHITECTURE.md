@@ -737,6 +737,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | <a name="success-criteria-and-measurement"></a>[Success criteria and measurement](ENGINEERING.md#success-criteria-and-measurement) | Accepted |
 | [All six foundation areas](#foundation-decisions-complete) | Accepted |
 | [Discoverability by Design](#discoverability-by-design) as a product principle and public-module release requirement | Accepted |
+| Publish machine-readable module manifests for [P0 under OM-013](BACKLOG.md#open-mobile--discovery-checklist-p0). | Accepted |
 | [Open core, modular commercialization and ten ownership principles](#licensing-boundaries-and-ownership) | Accepted |
 | [Licensing policy](#accepted-licensing-policy) | Accepted |
 | [Firebase-first MVP](#14-initial-reference-implementations-and-mvp-scope), with hardware deferred | Accepted |
@@ -751,7 +752,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 
 | Proposal | Status |
 | --- | --- |
-| [Module manifest format](#proposed-module-manifest). Publishing machine-readable manifests is [required for P0 under OM-013](BACKLOG.md#open-mobile--discovery-checklist-p0). | Proposed |
+| [Module manifest format](#proposed-module-manifest) for the [P0 requirement](BACKLOG.md#open-mobile--discovery-checklist-p0) | Proposed |
 | [Capability Registry](#3-capability-registry) | Proposed |
 | [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
 | [Structured error and recovery contracts](#error-design) | Proposed |
