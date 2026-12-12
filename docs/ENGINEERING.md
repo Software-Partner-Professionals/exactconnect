@@ -125,7 +125,7 @@ Use Markdown specifications, GitHub Issues, pull requests, task-scoped branches 
 
 ## Contract-driven development
 
-Before implementation or parallel work, link to the authoritative public contract. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access.
+Define contracts before implementation or parallel work. For new or changed public behavior, link to the authoritative public contract before work starts. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access. Keep private contracts and implementation details private.
 
 Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
 
@@ -135,7 +135,7 @@ Use Semantic Versioning for public releases. Breaking public contract changes re
 
 ### Implementing a capability
 
-1. Verify [public access to the contract](#contract-driven-development) and select one observable outcome. Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
+1. Select one observable outcome from the applicable contract. For new or changed public behavior, verify [public access to the contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
 2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
 3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission, grant it and verify that retrying an otherwise valid operation succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
 4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.
@@ -281,7 +281,7 @@ A verification record should identify, where applicable:
 - Supporting logs or artifacts.
 - Known limitations.
 
-Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested.
+Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, link to a publicly readable result and the executed test or a reproducible procedure at the tested revision. If artifacts are private, publish a sanitized record and reproducible steps. Withhold the public claim if the evidence cannot be shared safely.
 
 Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
