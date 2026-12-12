@@ -384,6 +384,22 @@ Keep documentation close to the implementation it describes. Record verified, re
 
 Use the [layered verification and independent review](#layered-verification-and-independent-review) pipeline and [MVP harness implementation](#mvp-harness-implementation) for documentation as well as code.
 
+### Diagrams
+
+Use Mermaid by default for diagrams and schematics in Markdown. Put the editable source in a fenced `mermaid` block next to the text it illustrates. Summarize the diagram in prose for readers without a renderer.
+
+Start from the [architecture flowchart](ARCHITECTURE.md#architectural-layers) for relationships or the [authentication state diagram](RECIPES.md#state-contract) for transitions. Give each diagram a short `accTitle` and an `accDescr` that explains what the arrows mean.
+
+Check that labels are legible and arrows match the text in [GitHub’s Markdown preview](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams#creating-mermaid-diagrams) or a local render. To preview the authentication example locally, install [Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) and run this from the repository root.
+
+```sh
+preview=$(mktemp -d) &&
+  mmdc -i docs/RECIPES.md -o "$preview/recipes.md" &&
+  printf 'Preview files in %s\n' "$preview"
+```
+
+Open the generated SVG in that directory. Commit only the Markdown source.
+
 ### Documentation verification layers
 
 | Check | Method |

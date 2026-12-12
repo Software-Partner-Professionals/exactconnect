@@ -20,6 +20,8 @@ Open Mobile does not introduce a mandatory application runtime.
 
 ```mermaid
 flowchart TD
+    accTitle: Open Mobile architectural layers
+    accDescr: Solid arrows show how the layers work together. Dotted arrows show which modules the registry describes and which layers verification covers.
     A[Application / Coding Agent]
     S[Agent Skills]
     R[Application Recipes]
@@ -44,6 +46,8 @@ flowchart TD
     V -. verifies .-> M
     V -. verifies .-> N
 ```
+
+Applications and agents can use SDK modules directly or through recipes. Skills help agents find modules in the capability registry. A module can use a framework adapter and native code to access platform APIs, vendor SDKs or devices. Verification covers recipes, modules and native implementations.
 
 These layers represent responsibilities rather than mandatory runtime dependencies.
 
