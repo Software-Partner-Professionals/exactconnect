@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Task-scoped branches, worktrees for parallel work, focused PRs, Conventional Commits, CI and independent review for significant changes; no agent self-merge. Minor documentation changes on main require an explicit user request. |
+| Git Workflow | Task-scoped branches, worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review for every PR](#layered-verification-and-independent-review); no agent self-merge. Minor documentation changes on main require an explicit user request. |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -41,7 +41,7 @@ Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydroge
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
-Return concise, schema-validated review results with reviewer identity or role, source revision, status, rule, severity, affected location, finding, evidence and required action where applicable. Every mandatory review requires a valid, current report with passing status and supporting evidence. Bind results to the reviewed revision. Resolve blockers, invalidate affected results after edits and repeat the affected checks.
+Return concise, schema-validated review results with reviewer identity or role, provider, exact model version, repository, base and head commits, status, rule, severity, affected location, finding, evidence and required action where applicable. Every mandatory review requires a valid, current report with passing status and supporting evidence. Bind results to the reviewed revision. Resolve blockers, invalidate affected results after edits and repeat the affected checks.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
