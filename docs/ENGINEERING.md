@@ -41,7 +41,7 @@ Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydroge
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
-Maintainers post one GitHub review thread per distinct, actionable finding. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
+Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
 Use a protected check or a maintainer’s GitHub review for a short status with the base and head commit IDs, providers, exact models, roles and outcomes. Include a brief supporting fact or link for each pass. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
 
@@ -56,7 +56,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- PR review status and threads tied to the reviewed commits. For automated PR checks, validate structured JSON reports against versioned schemas and bind them to the tested revision.
+- PR review status and threads tied to the reviewed commits. Validate JSON reports for all automated checks against versioned schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
