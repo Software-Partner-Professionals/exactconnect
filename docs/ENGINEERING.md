@@ -43,7 +43,7 @@ Route reviews using protected rules based on the change scope, affected contract
 
 Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
-Use a protected check or a maintainer’s GitHub review for a short status with the base and head commit IDs, providers, exact models, roles and outcomes. Include a brief supporting fact or link for each pass. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
+Use a protected check or a maintainer’s GitHub review for a short status with the base and head commit IDs, providers, exact models, roles and outcomes. For each pass, give a brief supporting fact or link. On public PRs, use facts safe to publish and links that work without privileged access. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
