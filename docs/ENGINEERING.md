@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Task-scoped branches, worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review for every PR](#layered-verification-and-independent-review); no agent self-merge. Minor documentation changes on main require an explicit user request. |
+| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review for every PR](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -418,6 +418,6 @@ Include documentation in the merge and release candidate. Apply the [documentati
 
 For public API or capability changes, verify the corresponding contracts, documentation, examples, manifests, skills, recipes, compatibility evidence and Agent Resources. Review the release candidate against its actual version and packaged contents. Missing, blocked or failed mandatory checks, stale or unsupported compatibility claims, and unresolved blocking review findings prevent the applicable merge or release.
 
-Apply existing human approval boundaries and the limited direct-main exception for explicitly requested minor documentation changes.
+Change `main` directly only for explicitly requested minor documentation changes and only if repository protections permit it. Otherwise use a PR. Existing human approval requirements still apply.
 
 Do not allow agents to approve their own releases or bypass protected checks. Use GitHub Actions and protected merge and release rules as specified in the [MVP harness implementation](#mvp-harness-implementation). Select individual verification tools, review routing rules, severity criteria, thresholds and distribution mechanisms during harness design.

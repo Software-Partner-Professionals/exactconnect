@@ -10,6 +10,8 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 
 ## Delivery stages
 
+In the [planned harness](ENGINEERING.md#mvp-harness-implementation), JSON reports cover automated checks. PR feedback stays in GitHub threads. Experiments cannot replace the four required reviews without an approved policy change.
+
 | Stage | Scope and exit condition | Status |
 | --- | --- | --- |
 | 1. Foundation Decisions | Accept MVP scope, licensing, engineering governance, specification-driven development, quality governance and success criteria. | Completed |
