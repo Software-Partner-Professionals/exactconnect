@@ -29,9 +29,9 @@ For a given capability, keep approval boundaries, public contracts, observable b
 
 Maintainers coordinate changes to shared rules and contracts.
 
-1. Identify the affected repositories and the approved decision or versioned contract. Resolve conflicts against that source. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
+1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
 2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
-3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicting requirements before implementation. Record both revisions, justified differences and the next action in the tracking task.
+3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
 4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
 5. Review each PR on its own revisions. Track checks separately and keep the shared task open until every affected repository is verified.
 
@@ -125,7 +125,7 @@ Use Markdown specifications, GitHub Issues, pull requests, task-scoped branches 
 
 ## Contract-driven development
 
-Define contracts before implementation or parallel work. For new or changed public behavior, link to the authoritative public contract before work starts. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access. Keep private contracts and implementation details private.
+Before implementing new or changed public behavior, including parallel implementation, define and link to its authoritative public contract. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access. Keep private contracts and implementation details private.
 
 Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
 
