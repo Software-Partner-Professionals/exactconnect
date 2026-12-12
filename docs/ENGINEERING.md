@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Task-scoped branches, worktrees for parallel work, focused PRs, Conventional Commits, CI and independent review for significant changes; no agent self-merge. Minor documentation changes on main require an explicit user request. |
+| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review for every PR](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -29,11 +29,11 @@ For a given capability, keep approval boundaries, public contracts, observable b
 
 Maintainers coordinate changes to shared rules and contracts.
 
-1. Identify the affected repositories and the approved decision or versioned contract that governs the change. Link consumers to that definition instead of maintaining separate copies. If instructions conflict, resolve the discrepancy against the approved decision before implementing the affected behavior. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
-2. Compare the affected sections at specific commits. Check whether the same example requires the same approval, observable behavior and evidence in each repository. Record the revisions, any justified differences and the next action in the tracking task.
-3. Review each affected PR against its own revision and record its checks separately. Keep the shared task open until all required changes and checks are complete in each repository.
-
-Public contributors need only public sources. On public PRs, maintainers record the applicable acceptance criteria and reproducible results. Keep private links, session details and credentials out of public material.
+1. Identify the affected repositories and the approved decision or versioned contract. Resolve conflicts against that source. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
+2. Before implementing public behavior, link to its governing public definition. If it is unavailable, obtain any required approval and publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access.
+3. Compare the affected sections at specific commits. Check whether the same example requires the same approval, observable behavior and evidence in each repository. Record revisions, justified differences and the next action in the tracking task.
+4. Before the first public push and each update, inspect the outgoing diff, commit messages, PR text, links and evidence for private references, credentials, confidential plans and session data. Remove sensitive material before publication. Include public acceptance criteria and reproducible results on the PR.
+5. Review each PR on its own revisions. Track checks separately and keep the shared task open until every affected repository is verified.
 
 ## Architecture enforcement
 
@@ -135,7 +135,7 @@ Use Semantic Versioning for public releases. Breaking public contract changes re
 
 1. Start with one observable outcome from the [public contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
 2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
-3. Test the same observable guarantees on every platform claimed as supported. Cover success and relevant failures, including denied permissions, cancellation, retry and resource cleanup where applicable. For a bug fix, capture the failing behavior in a regression test where practical.
+3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission, grant it and verify that retrying an otherwise valid operation succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
 4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.
 
 For example, to verify session restoration, sign in, restart the app and confirm that the same account returns. Then sign out, restart again and confirm that the session stays cleared.
@@ -272,7 +272,7 @@ A verification record should identify, where applicable:
 - Operating system and version.
 - Device model.
 - Firmware version.
-- Test scenario.
+- Test scenario and a link to the executed test or reproducible manual procedure at the tested revision.
 - Test environment.
 - Test result.
 - Execution date.

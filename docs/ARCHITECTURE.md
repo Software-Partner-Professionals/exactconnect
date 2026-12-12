@@ -751,7 +751,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 
 | Proposal | Status |
 | --- | --- |
-| [Module manifest format](#proposed-module-manifest) | Proposed |
+| [Module manifest format](#proposed-module-manifest). Publishing machine-readable manifests is [required for P0 under OM-013](BACKLOG.md#open-mobile--discovery-checklist-p0). | Proposed |
 | [Capability Registry](#3-capability-registry) | Proposed |
 | [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
 | [Structured error and recovery contracts](#error-design) | Proposed |
