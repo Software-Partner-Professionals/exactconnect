@@ -751,13 +751,13 @@ Each status describes the design decision. Delivery, implementation and verifica
 
 | Proposal | Status |
 | --- | --- |
-| [Machine-readable module manifests](#proposed-module-manifest) | Proposed |
+| [Module manifest format](#proposed-module-manifest) | Proposed |
 | [Capability Registry](#3-capability-registry) | Proposed |
 | [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
 | [Structured error and recovery contracts](#error-design) | Proposed |
 | [Hardware adapter standard](#8-native-and-hardware-adapter-standard) | Proposed |
 | [Agent evaluation methodology](ENGINEERING.md#agent-evaluations) | Proposed |
-| [Recipe Standard](RECIPES.md) | Proposed |
+| [Recipe Standard](RECIPES.md) beyond the accepted headless-first requirement | Proposed |
 
 ### Open questions
 
