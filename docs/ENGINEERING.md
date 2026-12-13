@@ -55,7 +55,9 @@ Route reviews using protected rules based on the change scope, affected contract
 
 Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
-Use a protected check or a maintainer’s GitHub review for a short status with the base and head commit IDs, providers, exact models, roles and outcomes. For each pass, give a brief supporting fact or link. On public PRs, use facts safe to publish and links that work without privileged access. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
+For each model that returns a verdict, maintainers submit a separate GitHub pull request review with the `COMMENT` event on the reviewed head. Each review appears in the PR conversation, even for a clean pass. Include the provider, exact model, role, verdict, both commit IDs and a brief supporting fact or link. Link to shared findings instead of repeating them. On public PRs, use only public evidence and accessible links.
+
+A summary or protected check cannot replace these reviews. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
@@ -74,7 +76,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- PR review status and threads tied to the reviewed commits. Validate all automated verification reports from the harness against versioned JSON schemas and bind them to the tested revision.
+- Individual model reviews and threads for fixes tied to the reviewed commits. Validate all automated verification reports from the harness against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
