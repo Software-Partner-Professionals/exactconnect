@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 68700981d97a2d321ceeb41f7a65cd113cad46f9
+          ref: ae7abe70e7afa7371da060a7aa6b46065657dffd
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 68700981d97a2d321ceeb41f7a65cd113cad46f9
+          ref: ae7abe70e7afa7371da060a7aa6b46065657dffd
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
