@@ -1,0 +1,22 @@
+name: Test review automation
+
+on:
+  pull_request:
+    paths:
+      - scripts/pr_review/**
+      - .github/workflows/test-model-reviews.yml
+      - .github/workflows/model-reviews.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Offline review tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/pr_review/test_review.py

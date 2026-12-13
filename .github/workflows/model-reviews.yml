@@ -1,0 +1,107 @@
+name: Four model reviews
+
+on:
+  # Only pinned automation runs. The PR supplies data through the GitHub API.
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize, edited, labeled]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (leave empty for all open PRs)
+        type: string
+  workflow_call:
+    inputs:
+      include_sdk:
+        type: boolean
+        default: false
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+      REVIEW_PROJECT:
+        required: true
+      REVIEW_WIF_PROVIDER:
+        required: true
+      REVIEW_SERVICE_ACCOUNT:
+        required: true
+
+permissions: {}
+env:
+  INCLUDE_SDK: ${{ inputs.include_sdk || false }}
+
+jobs:
+  select:
+    name: Select ready pull requests
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'pull_request_target' ||
+        (!github.event.pull_request.draft &&
+        (github.event.action != 'labeled' || github.event.label.name == 'review-models')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # Select open PRs and reconcile submitted reviews.
+    outputs:
+      numbers: ${{ steps.select.outputs.numbers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Software-Partner-Professionals/exactkit
+          ref: 4d8c70ee74dcc324c7dda5d0028b3e5da5f02054
+          persist-credentials: false
+          sparse-checkout: scripts/pr_review
+      - id: select
+        run: python3 -I scripts/pr_review/review.py select
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  review:
+    needs: select
+    if: needs.select.outputs.numbers != '[]'
+    name: Review PR ${{ matrix.pr }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        pr: ${{ fromJSON(needs.select.outputs.numbers) }}
+    # Each job reads the current PR after acquiring its slot, including on retries.
+    concurrency:
+      group: model-reviews-${{ matrix.pr }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write # Submit COMMENT reviews at the checked head.
+      id-token: write # Obtain a short-lived Vertex AI credential.
+    steps:
+      # Never check out the PR or execute files from the caller.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Software-Partner-Professionals/exactkit
+          ref: 4d8c70ee74dcc324c7dda5d0028b3e5da5f02054
+          persist-credentials: false
+          sparse-checkout: scripts/pr_review
+      - name: Authenticate to Vertex AI
+        id: google
+        continue-on-error: true # The script reports missing slots and still runs GPT.
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.REVIEW_WIF_PROVIDER }}
+          service_account: ${{ secrets.REVIEW_SERVICE_ACCOUNT }}
+          project_id: ${{ secrets.REVIEW_PROJECT }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Run independent reviews and verify GitHub submissions
+        run: python3 -I scripts/pr_review/review.py review
+        env:
+          PR_NUMBER: ${{ matrix.pr }}
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VERTEX_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}

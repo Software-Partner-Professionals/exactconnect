@@ -1,0 +1,79 @@
+---
+id: automatic-pr-reviews
+title: Start four independent reviews on pull requests
+type: Feature
+status: In Verification
+---
+
+# Automatic pull request reviews
+
+## Objective and scope
+
+Start the [four required reviews](../ENGINEERING.md#layered-verification-and-independent-review)
+when a PR is ready for review. Cover new and reopened PRs, pushes, retargeting
+and PRs that were already open when automation started. Skip drafts and closed PRs.
+Keep specialist reviews, verification of findings, fixes, approval and merge under
+the existing maintainer process.
+
+## Requirements and acceptance criteria
+
+- Run trusted automation from the default branch. Treat the PR description, paths,
+  diff and model responses as data. Never run PR code, follow PR links or expose
+  credentials, previous reviews or session IDs to reviewers.
+- Give four distinct models the same complete comparison and acceptance context
+  in fresh, independent requests. Assign separate Documentation and Anti-Slop roles.
+  Reject incomplete input, the wrong model, missing evidence and inconsistent verdicts.
+- Check the current base and head before publishing a separate COMMENT review
+  for each result. A changed comparison needs four fresh reviews. Repeating an
+  event for the same comparison must not duplicate reviews.
+- Surface a missing, blocked or failed review. A failed provider cannot pass
+  another model's slot. Never approve a PR or change branch protections.
+
+## Verification plan
+
+Exercise event selection, packet construction, provider responses, publication,
+retries and stale comparisons with offline tests. Validate workflow syntax. With
+CI credentials configured, inspect the four GitHub reviews on a test PR, push
+another commit, verify the new comparison and repeat the trigger without edits.
+
+## Operation
+
+The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
+Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
+scan find changes to the base and open PRs with missing results. To retry, choose
+**Actions → Four model reviews → Run workflow** on main and specify the PR number.
+The same comparison and acceptance text reuse the bot's posted reviews. Changing
+the base, head, pinned dependency or PR text starts a new round.
+
+The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
+with write permission for PR comments. Only the pinned review script runs. It
+reads GitHub's file patches, checks their line counts and sends the comparison
+and applicable instructions to the providers. It never checks out the PR,
+interpolates its content in shell commands or lets a reviewer call tools.
+For fork PRs, a maintainer must add the `review-models` label to authorize
+provider costs. Removing it pauses review of subsequent pushes.
+
+Configure these Actions secrets separately for each repository.
+
+| Secret | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | Dedicated project key with access to both configured GPT models through the Responses API |
+| `REVIEW_WIF_PROVIDER` | Full Google Cloud workload identity provider resource name |
+| `REVIEW_SERVICE_ACCOUNT` | Email of the repository's dedicated inference service account |
+| `REVIEW_PROJECT` | Google Cloud project ID approved for global Vertex AI requests |
+
+Use [Workload Identity Federation](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines)
+with repository IDs, the approved workflow on main and GitHub-hosted runners.
+The service account needs prediction and service usage permissions. No Google
+service account key is needed. Confirm model availability and the latest Neon
+and Hydrogen IDs before rollout. Update the script and tests together, then
+pin the reviewed script commit in both checkout steps. Update reusable workflow
+callers to the reviewed workflow commit.
+
+Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
+A manual review is required for binary or incomplete patches, packets larger
+than 240,000 bytes, file-level findings or missing context. The script checks
+changed lines and links identical findings. Maintainers verify claims and
+reconcile differently worded duplicates or existing discussions. Check the
+individual reviews and all [merge requirements](../ENGINEERING.md#merge-authority)
+before merging. This workflow cannot approve or merge a PR.
