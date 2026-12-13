@@ -56,6 +56,14 @@ interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
 provider costs. Removing it pauses review of subsequent pushes.
 
+Before rollout, create a protected `model-reviews` environment in each repository.
+Restrict it to the trusted default branch and control which workflows can use it.
+Store `REVIEW_RECEIPT_KEY` only there. Generate a separate random key of at least
+32 bytes per repository. Both jobs use the environment without creating a deployment.
+[Reusable workflow callers](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+must pass the secret by name as well as the four provider secrets below.
+Verify that the OIDC subject for the environment matches the federation policy.
+
 Configure these Actions secrets separately for each repository.
 
 | Secret | Purpose |
@@ -76,7 +84,10 @@ callers to the reviewed workflow commit.
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
 A manual review is required for binary or incomplete patches, packets larger
 than 240,000 bytes, unsupported Git paths, file-level findings or missing context.
-Retries verify the saved review text and inline comments against a digest.
+Retries verify an HMAC-SHA256 signature over the repository, comparison, model,
+verdict, review text, inline comments and shared replies. A missing key blocks
+provider calls. After key rotation, manually verify older receipts and start
+a fresh comparison before relying on automation.
 A changed priority, impact or remedy for the same issue goes into a reply.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all

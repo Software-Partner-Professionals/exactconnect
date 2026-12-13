@@ -31,6 +31,7 @@ FAIL = {"verdict": "FAIL", "evidence": "c is not defined.", "findings": [FINDING
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "git-secret",
+                                     "REVIEW_RECEIPT_KEY": "test-key" * 5,
                                      "OPENAI_API_KEY": "openai-test", "VERTEX_ACCESS_TOKEN": "vertex-test",
                                      "REVIEW_PROJECT": "test-project"}, clear=True)
         env.start()
@@ -185,6 +186,67 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertEqual(len(self.comments), 2)
+
+    def test_receipt_requires_workflow_key_and_binds_the_model(self):
+        r.run(7)
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        with patch.dict(os.environ, REVIEW_RECEIPT_KEY="other-key" * 5):
+            self.assertEqual(r.select({}), [7])
+            with self.assertRaisesRegex(r.Blocked, "discussion"):
+                r.run(7)
+        self.reviews.pop(1)
+        self.reviews[0]["body"] = self.reviews[0]["body"].replace("gpt-6.3", "gpt-6.2", 1)
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_key_required_before_provider_calls(self):
+        del os.environ["REVIEW_RECEIPT_KEY"]
+        with self.assertRaisesRegex(r.Blocked, "REVIEW_RECEIPT_KEY"):
+            r.run(7)
+        self.assertFalse(self.calls)
+
+    def test_duplicate_response_does_not_suppress_other_reviews(self):
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[FINDING, FINDING])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertFalse(self.comments)
+        self.answers.clear()
+        r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_metadata_only_and_binary_changes(self):
+        self.pr.update(additions=0, deletions=0)
+        metadata = dict(FILE, additions=0, deletions=0, changes=0, patch=None)
+        with patch.dict(FILE, metadata):
+            self.diff = "diff --git a/doc.md b/doc.md\nold mode 100644\nnew mode 100755\n"
+            packet, lines = r.comparison(self.pr, None)
+            self.assertFalse(lines)
+            self.assertIn("new mode 100755", packet)
+            self.diff += "Binary files a/doc.md and b/doc.md differ\n"
+            with self.assertRaises(r.Blocked):
+                r.comparison(self.pr, None)
+        with patch.dict(FILE, dict(metadata, status="renamed", previous_filename="old.md")):
+            self.diff = ("diff --git a/old.md b/doc.md\nsimilarity index 100%\n"
+                         "rename from old.md\nrename to doc.md\n")
+            self.assertFalse(r.comparison(self.pr, None)[1])
+            self.diff = self.diff.replace("100%", "92%") + "Binary files a/old.md and b/doc.md differ\n"
+            with self.assertRaises(r.Blocked):
+                r.comparison(self.pr, None)
+
+    def test_shared_receipt_detects_missing_or_edited_reply(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion", fix="Remove c.")])
+        r.run(7)
+        reply = self.comments.pop()
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.comments.append(dict(reply, body="edited"))
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

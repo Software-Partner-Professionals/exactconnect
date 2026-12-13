@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -136,11 +137,28 @@ def source_rules(base, sdk):
     return rules
 
 
-def changed_lines(file):
+def metadata_only(file, metadata):
+    """Allow only Git headers that establish an unchanged blob."""
+    if file["additions"] or file["deletions"] or file["changes"]:
+        return False
+    if metadata.startswith("old mode "):
+        modes = re.match(r"old mode (100644|100755)\nnew mode (100644|100755)\n", metadata)
+        if not modes or modes[1] == modes[2]:
+            return False
+        metadata = metadata[modes.end():]
+        if file["status"] == "modified":
+            return not metadata
+    if file["status"] == "renamed":
+        return metadata == (f"similarity index 100%\nrename from {file['previous_filename']}\n"
+                            f"rename to {file['filename']}\n")
+    return False
+
+
+def changed_lines(file, metadata=""):
     """Map new/deleted lines to GitHub's RIGHT/LEFT coordinates. Reject partial patches."""
     lines = {}
     patch = file.get("patch")
-    if not patch and file["status"] == "renamed" and file["changes"] == 0:
+    if not patch and metadata_only(file, metadata):
         return lines
     require(patch, "No reviewable text patch for a changed file")
     left = right = None
@@ -184,7 +202,7 @@ def comparison(pr, sdk):
         hunk = re.search(r"(?m)^@@ ", rest)
         patch = rest[hunk.start():].removesuffix("\n") if hunk else ""
         require(patch == (file.get("patch") or ""), "Mismatched GitHub patch")
-        lines.update(changed_lines(file))
+        lines.update(changed_lines(file, rest))
     require(len(lines) == pr["additions"] + pr["deletions"], "Incomplete PR diff")
     packet = json.dumps({
         "repository": os.environ["GITHUB_REPOSITORY"], "number": pr["number"],
@@ -296,11 +314,15 @@ def verify(answer, lines):
     validate(answer)
     plain(answer["evidence"])
     blocking = False
+    identities = set()
     for finding in answer["findings"]:
         plain(finding["issue"])
         plain(finding["fix"])
         require((finding["path"], finding["side"], finding["line"]) in lines,
                 "Finding outside changed lines")
+        identity = issue_key(finding)
+        require(identity not in identities, "Duplicate finding in one response")
+        identities.add(identity)
         blocking |= finding["impact"] == "Blocking"
     require((answer["verdict"] == "FAIL") == blocking, "Verdict contradicts findings")
 
@@ -314,13 +336,27 @@ def plain(text):
 
 
 def prefix(key, model):
-    return f"<!-- four-model-review:v2 {key} {model} "
+    return f"<!-- four-model-review:v3 {key} {model} "
 
 
-def receipt(verdict, body, comments):
-    # Recheck the same payload even after a timeout between POST and readback.
+def signing_key():
+    secret = os.environ.get("REVIEW_RECEIPT_KEY", "")
+    require(len(secret.strip()) >= 32, "Configure a dedicated REVIEW_RECEIPT_KEY")
+    return secret.encode()
+
+
+def receipt(key, model, verdict, body, comments, discussions):
+    # The bot login is shared by other workflows. Authenticate the comparison,
+    # the model and all supporting comments, including replies on shared issues.
     inline = sorted((c["path"], c["side"], c["line"], c["body"]) for c in comments)
-    return hashlib.sha256(json.dumps([verdict, body, inline]).encode()).hexdigest()
+    shared = []
+    for root, note in re.findall(r"^<!-- shared:(\d+):(\d+) -->$", body, re.MULTILINE):
+        first, row = discussions.get(int(root)), discussions.get(int(note))
+        require(first and row and first["user"]["login"] == row["user"]["login"] == BOT
+                and (root == note or row.get("in_reply_to_id") == int(root)), "Missing shared discussion")
+        shared.append([first["path"], first["side"], first["line"], first["body"], row["body"]])
+    fields = [os.environ["GITHUB_REPOSITORY"], key, model, verdict, body, inline, shared]
+    return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
 
 
 def previous(path, key, head):
@@ -338,10 +374,11 @@ def previous(path, key, head):
             match = re.fullmatch(r"(PASS|FAIL|BLOCKED) ([a-f0-9]{64}) -->", marker)
             require(match and model not in found, "Ambiguous review history")
             if comments is None:
-                comments = list(pages(path + "/comments"))
-            inline = [row for row in comments if row["user"]["login"] == BOT
+                comments = {c["id"]: c for c in pages(path + "/comments")}
+            inline = [row for row in comments.values() if row["user"]["login"] == BOT
                       and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
-            require(match[2] == receipt(match[1], body, inline), "Review or discussion changed")
+            expected = receipt(key, model, match[1], body, inline, comments)
+            require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
             found[model] = match[1]
     return found
 
@@ -359,9 +396,14 @@ def threads(path):
         if row["user"]["login"] != BOT:
             continue
         marker = re.search(r"<!-- finding:([a-f0-9]{64}) -->$", row["body"])
-        if marker:
-            root = int(row.get("in_reply_to_id") or row["id"])
-            known.setdefault(marker[1], (root, set()))[1].add(row["body"])
+        if not marker:
+            continue
+        identity = marker[1]
+        if row.get("in_reply_to_id"):
+            if identity in known and known[identity][0]["id"] == row["in_reply_to_id"]:
+                known[identity][1][row["body"]] = row
+        elif row.get("line"):
+            known[identity] = (row, {row["body"]: row})
     return known
 
 
@@ -375,26 +417,33 @@ def publish(pr, sdk, key, model, version, answer, known):
     if sdk:
         body.append(f"SDK `{sdk}`")
     comments = {}
+    discussions = {}
     for finding in answer["findings"]:
         identity = issue_key(finding)
         note = (f"**[{finding['priority']}] {finding['impact']}** "
                 f"{plain(finding['issue'])} {plain(finding['fix'])}\n\n<!-- finding:{identity} -->")
         if identity in known:
-            root, notes = known[identity]
+            first, notes = known[identity]
+            root = int(first["id"])
+            require(all(first[k] == finding[k] for k in ("path", "line", "side")),
+                    "Shared discussion moved. Review manually.")
             if note not in notes:
                 check_current(pr, sdk)
                 reply = github(f"{path}/comments/{root}/replies", {"body": note})
                 require(reply["user"]["login"] == BOT and reply["body"] == note
                         and reply["in_reply_to_id"] == root, "Could not verify follow-up")
-                notes.add(note)
+                notes[note] = reply
+            note_id = int(notes[note]["id"])
+            discussions[root] = first
+            discussions[note_id] = notes[note]
+            body.append(f"<!-- shared:{root}:{note_id} -->")
             link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/{pr['number']}"
             body.append(f"[Shared finding]({link}#discussion_r{root})")
             continue
-        require(identity not in comments, "Duplicate finding in one response")
         comments[identity] = {"path": finding["path"], "side": finding["side"],
                               "line": finding["line"], "body": note}
     prose = "\n\n".join(body)
-    digest = receipt(verdict, prose, comments.values())
+    digest = receipt(key, model, verdict, prose, comments.values(), discussions)
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
     payload = {"commit_id": head, "event": "COMMENT", "body": marker + "\n\n" + prose,
                "comments": list(comments.values())}
@@ -410,7 +459,7 @@ def publish(pr, sdk, key, model, version, answer, known):
         for identity, expected in comments.items():
             matches = [row for row in inline if all(row.get(k) == v for k, v in expected.items())]
             require(len(matches) == 1, "Could not verify GitHub discussion")
-            known[identity] = (int(matches[0]["id"]), {expected["body"]})
+            known[identity] = (matches[0], {expected["body"]: matches[0]})
 
 
 def run(number):
@@ -419,6 +468,7 @@ def run(number):
     if not eligible(pr):
         print("PR closed, draft or ineligible.")
         return
+    signing_key()
     pr = live_base(pr)
     sdk = sdk_revision()
     packet, lines = comparison(pr, sdk)
@@ -446,7 +496,7 @@ def run(number):
         known = threads(path) if any(a["findings"] for _, a in ready.values()) else {}
         for model, (version, answer) in ready.items():
             publish(pr, sdk, key, model, version, answer, known)
-            done[model] = answer["verdict"]
+        done = previous(path, key, pr["head"]["sha"])
     check_current(pr, sdk)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
