@@ -50,8 +50,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Software-Partner-Professionals/exactkit
-          ref: 4d8c70ee74dcc324c7dda5d0028b3e5da5f02054
+          repository: Software-Partner-Professionals/exactconnect
+          ref: 1b504ee648817b77311cfb7cc8be487f4a9bdc73
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -82,8 +82,8 @@ jobs:
       # Never check out the PR or execute files from the caller.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Software-Partner-Professionals/exactkit
-          ref: 4d8c70ee74dcc324c7dda5d0028b3e5da5f02054
+          repository: Software-Partner-Professionals/exactconnect
+          ref: 1b504ee648817b77311cfb7cc8be487f4a9bdc73
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
