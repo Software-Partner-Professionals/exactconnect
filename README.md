@@ -162,7 +162,7 @@ Create each directory when it has its first useful file.
 | `AGENTS.md` | Repository-wide working instructions for AI agents. |
 | `docs/ARCHITECTURE.md` | Architecture, technical standards and design decisions. |
 | `docs/ENGINEERING.md` | Engineering workflow, specifications, verification, release and harness. |
-| `docs/RECIPES.md` | Proposed headless recipe standard, examples and delivery. |
+| `docs/RECIPES.md` | Accepted headless-first requirement and proposed recipe standard, examples and delivery. |
 | `docs/ROADMAP.md` | Delivery stages, progress and next action. |
 | `docs/AGENT_RESOURCES.md` | Entry point for agents and developers integrating Open Mobile. |
 | `docs/specs/` | Feature and task specifications, acceptance criteria and progress. |
@@ -179,6 +179,7 @@ Create each directory when it has its first useful file.
 - [Agent Resources — integration entry point](docs/AGENT_RESOURCES.md)
 - [Architecture and technical standards](docs/ARCHITECTURE.md)
 - [Engineering policies and verification](docs/ENGINEERING.md)
+- [Recipe Standard](docs/RECIPES.md)
 - [Repository instructions for AI agents](AGENTS.md)
 - [Product and technical backlog](docs/BACKLOG.md)
 - [Roadmap and resume checkpoint](docs/ROADMAP.md)

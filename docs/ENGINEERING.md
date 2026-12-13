@@ -23,6 +23,18 @@ Keep the repository usable without graph navigation tooling. Evaluate optional t
 
 Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Schema, standard tooling and provider-independent verification. Vendor-specific integrations may supplement authoritative knowledge. Duplicating or replacing authoritative knowledge in vendor-specific integrations is prohibited. Compare agent performance with common tasks and acceptance criteria. Supporting every coding tool is outside the MVP requirements.
 
+## Shared standards across repositories
+
+For a given capability, keep approval boundaries, public contracts, observable behavior, test expectations and release criteria consistent across Open Mobile repositories. Repository access, review instructions for maintainers, license notices and local work history may differ.
+
+Maintainers coordinate changes to shared rules and contracts.
+
+1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
+2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
+3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
+4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
+5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits in a maintainer-only tracking task. Keep private references there. In public tasks, provide only public links and a self-contained summary of the outcome. Track checks separately and keep the task open until every affected repository is verified.
+
 ## Architecture enforcement
 
 Apply Architecture as Code, Architecture Fitness Functions, Mechanical Enforcement, Dependency Governance, Boundary Enforcement, Architecture Drift Detection and Policy as Code. Make verifiable architecture rules executable and run applicable checks before merging code.
@@ -39,7 +51,7 @@ Software Partner Professionals (SPP) maintainers arrange four independent review
 
 Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
 
-Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
+Significant changes require independent review. Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
 Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
@@ -95,7 +107,7 @@ Feature and architectural change specifications use a common structure, scaled t
 
 Omit sections that do not apply. Reference existing authoritative contracts and decisions rather than duplicating them. Keep requirements and acceptance criteria verifiable and update progress as work proceeds.
 
-Store feature and task specifications in `docs/specs/`. Store machine-readable specifications, schemas and contracts in `specs/`, following the module standard for module-local contracts. Create directories only when they have useful content; no specification generator is required initially.
+Store feature and task specifications in `docs/specs/` and shared machine-readable specifications, schemas and contracts in `specs/`. Keep module-local contracts with their modules. See the [repository layout](../README.md#repository-layout) for directory creation. No specification generator is required initially.
 
 ## Specification lifecycle
 
@@ -103,7 +115,7 @@ Use Markdown specifications with lightweight YAML metadata: `id`, `title`, `stat
 
 The normal lifecycle is Draft → In Review → Approved → In Progress → In Verification → Completed. Exceptional states are Blocked, Rejected and Superseded.
 
-Agents may draft specifications, implement approved work and update progress. A human or independent agent reviews the specification. Agents may approve specifications within previously approved scope; architectural changes, scope extensions and other Ask First decisions require explicit human approval. Completion requires actual verification against the acceptance criteria and applicable review.
+Agents may draft specifications, implement approved work and update progress. A human or independent agent reviews the specification. Agents may approve specifications within previously approved scope. Architectural changes, scope extensions, changes to approved acceptance criteria and other Ask First decisions require explicit human approval. Completion requires actual verification against the acceptance criteria and applicable review.
 
 If new evidence invalidates or exposes a gap in a specification, document the problem, propose the change and obtain approval whenever it affects approved scope, acceptance criteria or another Ask First boundary. Update the specification before continuing affected implementation. Never weaken criteria merely to make work pass.
 
@@ -119,11 +131,22 @@ Use Markdown specifications, GitHub Issues, pull requests, task-scoped branches 
 
 ## Contract-driven development
 
-Define public contracts before implementation and parallel work. Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
+Before implementing new or changed public behavior, including parallel implementation, define and link to its authoritative public contract. If it is missing or inaccessible, obtain any required approval and have maintainers publish a self-contained public definition first. Verify that contributors can follow the link from a public checkout without privileged access. Keep private contracts and implementation details private.
+
+Public contracts specify the applicable API signatures and data types, events, errors, state transitions, lifecycle, permissions, side effects, compatibility guarantees and observable behavior. Keep a single authoritative definition and prefer machine-readable formats where practical.
 
 Public contracts are documented, versioned and tested. Internal interfaces are implementation details and are not stable extension points for consumers. Native implementations must satisfy common behavioral guarantees and document unavoidable platform differences. Verify implementations through contract tests.
 
 Use Semantic Versioning for public releases. Breaking public contract changes require prior human approval, appropriate versioning, migration guidance and updated verification evidence. Do not select a contract format or code generator until technical discovery validates the target framework's mechanisms.
+
+### Implementing a capability
+
+1. Select one observable outcome from the applicable contract. For new or changed public behavior, verify [public access to the contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
+2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
+3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission, grant it and verify that retrying an otherwise valid operation succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
+4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.
+
+For example, to verify session restoration, sign in, restart the app and confirm that the same account returns. Then sign out, restart again and confirm that the session stays cleared.
 
 ## Traceability
 
@@ -184,7 +207,6 @@ The module must meet [Level 2 — Module Done](#level-2--module-done) and the fo
 - Hardware compatibility claims have physical test evidence.
 - Applicable agent integration tasks have been evaluated.
 - Licensing terms are established.
-
 - Applicable security and dependency checks, license notices, changelog and required migration guidance are complete.
 - Required CI checks and independent review are complete, and release approval has been obtained.
 
@@ -258,14 +280,14 @@ A verification record should identify, where applicable:
 - Operating system and version.
 - Device model.
 - Firmware version.
-- Test scenario.
+- Test scenario and a link to the executed test or reproducible manual procedure at the tested revision.
 - Test environment.
 - Test result.
 - Execution date.
 - Supporting logs or artifacts.
 - Known limitations.
 
-A result applies to the configuration and behavior that were tested.
+Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, link to the public result and the executed test or equivalent steps at the tested revision. Document the setup, prerequisites and test data. Verify from a public checkout that contributors can read the result and reproduce the check without privileged access. If any result, test, fixture or infrastructure is private, publish a sanitized result and verify an equivalent procedure with accessible dependencies. Withhold the claim if safe public reproduction is impossible.
 
 Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
@@ -402,7 +424,7 @@ Use the [layered verification and independent review](#layered-verification-and-
 | Semantic quality and freshness | Independent Documentation Reviewer checks factual accuracy against code, contracts, tests and versions, clarity, completeness and actionable guidance. |
 | Anti-slop and redundancy | Independent Anti-Slop Reviewer identifies filler, unnecessary complexity, semantic duplicates and obsolete content; recommend precise edits, consolidation or removal. |
 
-Follow the [common review sequence](#layered-verification-and-independent-review), starting with deterministic checks. Documentation-only PRs require independent Documentation and Anti-Slop reviewers. Add Specification, Architecture, Test or Security reviewers when changes affect their domains. Review evidence and challenge unsupported claims or inconsistent findings for significant changes. Assess content quality regardless of authorship.
+Documentation-only PRs require independent Documentation and Anti-Slop reviewers. Add Specification, Architecture, Test or Security reviewers when changes affect their domains. Review evidence and challenge unsupported claims or inconsistent findings for significant changes. Assess content quality regardless of authorship.
 
 Treat heuristic duplication, size and staleness warnings as signals for review. Verify them before treating them as defects. Periodically prune and consolidate documentation, preserving accepted decisions and evidence. Start with Markdown, manifests, tests and simple checks. Select tools, thresholds and risk-based review budgets during harness design.
 
