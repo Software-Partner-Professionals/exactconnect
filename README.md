@@ -19,7 +19,7 @@ The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Clo
 
 ## Application Recipes
 
-A recipe combines SDK capabilities into a feature with testable behavior. For example, the proposed [authentication recipe](docs/RECIPES.md) describes what should happen when a password is wrong or a session expires. The app supplies the screens and controls. This separation is required. The rest of the recipe standard is a proposal.
+A recipe combines SDK capabilities into a feature with testable behavior. For example, the proposed [authentication recipe](docs/RECIPES.md#example-1--firebase-authentication) describes what should happen when a password is wrong or a session expires. The app supplies the screens and controls. This separation is required. The rest of the recipe standard is a proposal.
 
 ## Design principles
 

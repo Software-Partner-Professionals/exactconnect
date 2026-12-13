@@ -437,7 +437,8 @@ Check that labels are legible and arrows match the text in
 [GitHub’s Markdown preview][preview] or a local render. To preview the
 authentication example locally, install
 [Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) and run this from
-the repository root.
+the repository root. Both examples were tested with
+`@mermaid-js/mermaid-cli@11.12.0`.
 
 [preview]: https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams#creating-mermaid-diagrams
 
