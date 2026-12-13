@@ -410,7 +410,9 @@ Use the [layered verification and independent review](#layered-verification-and-
 
 Use Mermaid by default for diagrams and schematics in Markdown. Put the
 editable source in a fenced `mermaid` block next to the text it illustrates.
-Summarize the diagram in prose for readers without a renderer.
+Summarize the diagram in prose for readers without a renderer. When you
+edit the diagram, update the summary and accessible description together,
+then preview the result.
 
 Start from the [architecture flowchart](ARCHITECTURE.md#architectural-layers)
 for relationships or the [authentication state diagram](RECIPES.md#state-contract)

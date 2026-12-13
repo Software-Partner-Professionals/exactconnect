@@ -72,7 +72,8 @@ The platforms below are proposed targets.
 
 ### State contract
 
-On startup the app observes `restoring`, followed by `signedIn` or `signedOut`.
+On startup the app observes `restoring`. If the app restores a session, the next
+state is `signedIn`. Otherwise it is `signedOut`.
 
 In this proposal, signing in changes the state to `signedIn` and signing out
 returns it to `signedOut`. A failed sign-in exposes an authentication error
