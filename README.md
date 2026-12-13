@@ -1,195 +1,47 @@
 # Open Mobile
 
-**The AI-native foundation for building production-ready mobile applications.**
+Open Mobile is designing SDK modules for Expo Exact apps. The first modules will let developers and coding agents add Firebase services one at a time, starting with features such as sign-in.
 
-Open Mobile is an ecosystem of reusable, composable and verifiable mobile application capabilities designed for human developers and AI coding agents.
+## Project status
 
-Building a mobile application should not require repeatedly solving the same integration, configuration, compatibility and reliability challenges.
+**There is no SDK to install yet.** The [roadmap](docs/ROADMAP.md#current-checkpoint) covers technical discovery. Implementation and automated verification are still planned. Package names, installation steps and platform compatibility are unverified.
 
-Open Mobile aims to make existing technologies, native platform capabilities and physical devices easier to discover, integrate, compose, verify and maintain.
-
-Expo Exact is the initial target framework.
-
-## Vision
-
-Open Mobile is designed for a future in which AI agents are active participants throughout the software development lifecycle.
-
-An agent should be able to understand application requirements, discover relevant capabilities, select compatible modules, integrate them and verify the resulting implementation.
-
-The objective is not simply to generate applications faster, but to make them more reliable, maintainable and predictable.
-
-## Principles
-
-1. **Agent-first** — An AI agent can discover, install, configure and verify a module on its own.
-
-2. **Composable** — Modules work together to deliver complete features with little integration code.
-
-3. **Machine-readable** — Module architecture, capabilities, limitations, dependencies and compatibility are described in a structured format.
-
-4. **Physically verified** — Hardware compatibility claims are backed by tests on physical devices.
-
-5. **Continuously maintained** — Open Mobile continually checks the compatibility and quality of its modules.
-
-6. **Headless-first** — Application functionality and behavior remain independent of visual design.
-
-7. **Native-first** — Native platform capabilities should not be unnecessarily restricted by generic cross-platform abstractions.
-
-8. **Developer ownership** — Developers retain control over their applications, data and integration decisions.
-
-9. **Framework resilience** — Native implementations and integration knowledge should remain reusable across frameworks where practical.
-
-10. **Security and privacy by design** — Modules should use explicit permissions, transparent data handling and secure defaults.
-
-11. **Discoverability by Design** — Public modules and integration resources are designed to be discoverable, understandable and usable by developers and coding agents through accurate, structured, version-aware documentation and tested examples.
-
-## Ecosystem
-
-Open Mobile is organized around five complementary building blocks.
-
-### SDK Modules
-
-Reusable integrations with external services, native platform APIs and physical devices.
-
-Each module should be independently usable while remaining compatible with the broader Open Mobile ecosystem.
-
-### Capabilities
-
-Machine-readable descriptions of what a module provides, including its requirements, dependencies, supported platforms and limitations.
-
-Agents use capability manifests to discover functionality based on application requirements rather than package names alone.
-
-### Application Recipes
-
-A recipe gives an agent a tested way to add a complete feature to an application.
-
-It combines SDK capabilities, defines the feature's observable behavior and includes tests the agent can run after adapting it.
-
-The application owns its screens and visual design.
-
-See the [Recipe Standard](docs/RECIPES.md) for behavior, contracts and examples.
-
-### Agent Skills
-
-Reusable instructions that teach agents how to discover, install, configure, integrate, verify, troubleshoot and maintain Open Mobile capabilities.
-
-Skills should remain portable across AI coding tools wherever practical.
-
-### Verification
-
-Reproducible evidence of correctness, compatibility and reliability.
-
-For hardware-dependent capabilities, verification extends beyond software simulation to testing on supported physical devices.
-
-## Agent Experience (AX)
-
-**Agent Experience measures how effectively an agent can use a module on its own.**
-
-AX takes priority when designing a module, without compromising the human developer experience.
-
-Give the agent an integration task and measure how often it completes the task, verifies the result and recovers from a known failure without human help.
-
-An agent should be able to:
-
-- Discover relevant capabilities.
-- Understand dependencies and platform limitations.
-- Select compatible module versions.
-- Configure required services and permissions.
-- Integrate functionality into an existing application.
-- Verify the implementation through reproducible tests.
-- Diagnose failures and recover from known problems.
-- Safely maintain and upgrade integrations.
-
-See [Agent Experience in Architecture](docs/ARCHITECTURE.md#5-agent-experience-ax) for the supporting technical standards.
-
-## SDK, Capability, Recipe and Skill
-
-| Element | Responsibility | Example |
-| --- | --- | --- |
-| SDK | Gives an application access to a technology. | Firebase Auth or BLE |
-| Capability | Describes an operation an SDK provides. | Sign in or discover a nearby device |
-| Recipe | Implements a complete feature using one or more SDK capabilities. | Register a BLE device to the signed-in user's account |
-| Skill | Guides an agent through applying, adapting and verifying the recipe. | Integrate device registration into an existing app and run its acceptance tests |
-
-## Module Ecosystem
-
-The intended ecosystem includes the following capability domains.
-
-| Domain | Potential capabilities |
-| --- | --- |
-| Cloud integrations | Firebase, storage, messaging, analytics |
-| Identity | Authentication, session management, authorization |
-| Connected devices | BLE, discovery, communication, provisioning |
-| Device lifecycle | Firmware updates, recovery, diagnostics |
-| Industrial hardware | Printing, scanning, RFID, NFC |
-| Application data | Local persistence, offline operation, synchronization |
-| Payments | Payment provider integrations |
-| Platform capabilities | Permissions, background operations, native services |
-
-This list describes the intended product direction, not currently available functionality.
-
-## Non-Goals
-
-Open Mobile is not intended to become:
-
-- A replacement for existing mobile application frameworks.
-- A new rendering engine or programming language.
-- A low-code or no-code application builder.
-- A general-purpose backend platform.
-- A proprietary AI coding agent.
-- A mandatory application runtime.
-
-Open Mobile should complement existing technologies rather than duplicate their responsibilities.
-
-Visual design systems, ready-made application screens and UI generation are outside the initial product scope.
-
-## Project Status
-
-The six foundation decision areas are accepted. See the [roadmap and resume checkpoint](docs/ROADMAP.md) for the current stage and next action. The implementation and engineering harness are not yet operational.
-
-The MVP is Firebase-first. Its core (P0) covers Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. Six additional Firebase integrations are planned as P1 extensions. See [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) for the approved priorities. BLE and other physical-device integrations are deferred beyond the MVP.
-
-The [decision index](docs/ARCHITECTURE.md#current-decisions) records approval status. [Working proposals](docs/ARCHITECTURE.md#working-proposals), illustrative manifests and integration examples describe designs under consideration. Implementation and verification have their own status and evidence.
-
-No platform or hardware compatibility claim should be inferred from an illustrative example.
-
-## Repository Layout
-
-Create each directory when it has its first useful file.
-
-| Path | What belongs here |
-| --- | --- |
-| `README.md` | Product description, vision and guiding principles. |
-| `AGENTS.md` | Repository-wide working instructions for AI agents. |
-| `docs/ARCHITECTURE.md` | Architecture, technical standards and design decisions. |
-| `docs/ENGINEERING.md` | Engineering workflow, specifications, verification, release and harness. |
-| `docs/RECIPES.md` | Accepted headless-first requirement and proposed recipe standard, examples and delivery. |
-| `docs/ROADMAP.md` | Delivery stages, progress and next action. |
-| `docs/AGENT_RESOURCES.md` | Entry point for agents and developers integrating Open Mobile. |
-| `docs/specs/` | Feature and task specifications, acceptance criteria and progress. |
-| `specs/` | Shared machine-readable specifications, schemas and contracts that agents and tools can validate. |
-| `packages/` | SDK modules, including future Firebase, BLE and printing integrations. |
-| `recipes/` | Reference implementations that compose SDK capabilities into complete application features. |
-| `skills/` | Reusable instructions that teach agents how to carry out specific tasks. |
-| `evals/` | Tasks and evaluation criteria for measuring how successfully agents use Open Mobile. |
-| `lab/` | Physical device tests, run results and the compatibility records those results support. |
-| `apps/` | The landing page, documentation site and demo applications. |
+The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. The [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) lists six further Firebase integrations as P1. Bluetooth Low Energy and other device integrations are deferred until after the MVP.
 
 ## Documentation
 
-- [Agent Resources — integration entry point](docs/AGENT_RESOURCES.md)
-- [Architecture and technical standards](docs/ARCHITECTURE.md)
-- [Engineering policies and verification](docs/ENGINEERING.md)
-- [Recipe Standard](docs/RECIPES.md)
-- [Repository instructions for AI agents](AGENTS.md)
-- [Product and technical backlog](docs/BACKLOG.md)
-- [Roadmap and resume checkpoint](docs/ROADMAP.md)
+| I want to… | Start with |
+| --- | --- |
+| Check whether an integration is available | [Agent Resources](docs/AGENT_RESOURCES.md) and [resource index](docs/AGENT_RESOURCES.md#resource-index) |
+| Understand what has been agreed | [Decisions](docs/ARCHITECTURE.md#current-decisions) and [working proposals](docs/ARCHITECTURE.md#working-proposals) |
+| Follow development | [Roadmap](docs/ROADMAP.md#resume-here) and [backlog](docs/BACKLOG.md) |
+| Contribute | [Repository instructions](AGENTS.md) and [verification requirements](docs/ENGINEERING.md#verification-standard) |
+
+## Application Recipes
+
+A recipe combines SDK capabilities into a feature with testable behavior. For example, the proposed [authentication recipe](docs/RECIPES.md) describes what should happen when a password is wrong or a session expires. The app supplies the screens and controls. This separation is required. The rest of the recipe standard is a proposal.
+
+## Design principles
+
+- **Independent modules.** Each module should work on its own. Keep native code reusable across frameworks where practical. The developer controls the app, its data and the integration.
+- **Usable by people and agents.** A capability manifest describes operations, requirements and limitations in a machine-readable form. A portable skill guides an agent through setup, verification and recovery. [Agent experience](docs/ARCHITECTURE.md#5-agent-experience-ax) measures whether it can complete those steps unaided.
+- **Evidence for each version.** Maintain tested examples and compatibility records as dependencies change. Hardware support requires physical device tests. Request permissions explicitly and protect user data by default.
+
+Open Mobile is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.
+
+## Repository Layout
+
+The [task map](AGENTS.md#task-map) points to the guides in `docs/`. The directories below are planned. Create each one when it has useful content.
+
+| Path | Purpose |
+| --- | --- |
+| `docs/specs/`, `specs/` | Task specifications and shared machine-readable contracts, respectively |
+| `packages/`, `recipes/` | SDK modules and reference features |
+| `skills/`, `evals/` | Agent instructions and evaluation tasks |
+| `lab/`, `apps/` | Physical device evidence and supporting applications |
 
 ## License
 
-Open Mobile adopts an open-core model. All Firebase integrations are intended to be open source, with commercial use permitted regardless of organization size. Separate commercial modules and products may extend the ecosystem.
+[LICENSE.md](LICENSE.md) lists the terms for this repository. Technical specifications and code examples use Apache-2.0. Descriptive documentation uses CC BY 4.0. See [NOTICE](NOTICE) for attribution.
 
-The [license and attribution notice](LICENSE.md) lists the applicable terms for the materials in this repository. Technical specifications and code examples use Apache-2.0. Descriptive documentation uses CC BY 4.0. See the [licensing and ownership policy](docs/ARCHITECTURE.md#licensing-boundaries-and-ownership) for planned module distribution and brand usage.
-
----
-
-**Discover. Compose. Verify. Maintain.**
+The [licensing policy](docs/ARCHITECTURE.md#licensing-boundaries-and-ownership) provides for open-source Firebase modules under Apache-2.0, including commercial use by organizations of any size. Separate commercial extensions and brand terms may apply.
