@@ -26,6 +26,8 @@ Model experiments cannot replace the [four required reviews](ENGINEERING.md#laye
 | Public Release | Complete release gates, licensing and discovery requirements, obtain human approval, publish and verify the actual artifacts. | Pending |
 | Continuous Improvement | Monitor upstream changes, maintain compatibility, prepare reviewed fixes and improve the product and harness from measured outcomes (OM-020). Start maintenance incrementally as modules become available. | Ongoing after release |
 
+During Technical Architecture, use the PoC results to assess [Firebase migration choices](ARCHITECTURE.md#react-native-firebase-migration) before approving the public API. The [proposed evaluation tasks](ENGINEERING.md#new-app-migration-and-discovery-experiments) cover both starting points and unaided discovery.
+
 ## Resume here
 
 Test the [external native module question](ARCHITECTURE.md#open-questions) in clean Exact apps for iOS and Android. Use the [Swatch package exports](https://github.com/expo/exact/blob/d42561a7e219c01a728f1ac1324e64cfaa5435bd/packages/fixtures/swatch/package.json) as a reference. Install one external package, let Exact generate the extension map, build each app and record a native call on each platform.

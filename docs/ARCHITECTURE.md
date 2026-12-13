@@ -160,6 +160,32 @@ Public APIs should be:
 
 Platform-specific functionality may be exposed when it cannot be represented accurately through a shared abstraction.
 
+### React Native Firebase migration
+
+**Design proposal for Technical Architecture.** Both [starting points](../README.md#new-apps-and-migrations) should use the same modules without requiring React Native. Before choosing a public signature, compare the modular Firebase JavaScript SDK, React Native Firebase and what Exact can support.
+
+Prefer familiar names and argument order where the result, errors, permissions and lifecycle agree. Where they differ, expose the Exact behavior explicitly and show the required client change. [Exact does not run React Native plugins](https://github.com/expo/exact/blob/7e3c8e1d4482d6bcc90114da5fcd28a7d520b7c7/README.md#L111-L121). Matching imports or method names alone cannot establish compatibility.
+
+Each Firebase module would have a short migration guide with a before-and-after example and a failing case. For each operation, list the React Native Firebase and ExactKit versions, Exact revision, target platform, equivalent or gap, required edits, [verification status](#continuous-maintenance) and supporting test. Separate client changes from backend changes.
+
+| What the app uses | What to check during a migration |
+| --- | --- |
+| Accounts and sessions | Sign in with an existing test account and verify the same user ID. Test session restoration after restart and record whether a fresh sign-in is needed. |
+| Firestore, Storage and backend functions | Check existing paths, data formats, access rules and function inputs and outputs. Exercise an allowed operation and a denied one. Record any required changes to rules, data or deployed code. |
+| TypeScript and UI | Test reusable business logic separately. Identify React hooks, native bindings, navigation and screens that need an Exact implementation. |
+| Notifications | Compare registration, renewal, sign-out, receipt and tap behavior on each platform. Check whether the existing sender and payload still work. |
+
+[Apps in one Firebase project share backend resources](https://firebase.google.com/docs/projects/learn-more). Reusing that project does not establish client compatibility or guarantee that the backend can stay unchanged.
+
+#### Messaging choices to test
+
+Reuse Exact's permission, display and navigation features where they meet the app's needs. Test Firebase App and Auth with and without `@exact/push`. An app using [Expo Push Service](https://github.com/expo/exact/blob/7e3c8e1d4482d6bcc90114da5fcd28a7d520b7c7/docs/reference.md#L5801-L5836) should be able to keep that route. For apps with a Firebase sender, investigate direct Firebase Cloud Messaging (FCM) registration on both platforms and [topic subscriptions](https://firebase.google.com/docs/cloud-messaging/topic-messaging) for public updates.
+
+- **iOS.** Check how to associate the [APNs token with Firebase](https://firebase.google.com/docs/cloud-messaging/ios/get-started). Compare [Exact's restrictions on app code at delivery](https://github.com/expo/exact/blob/7e3c8e1d4482d6bcc90114da5fcd28a7d520b7c7/docs/reference.md#L5661-L5685) with [React Native Firebase message handlers](https://rnfirebase.io/messaging/usage). Test foreground, background and launch behavior separately.
+- **Android.** [Exact uses token mode for Expo](https://github.com/expo/exact/blob/7e3c8e1d4482d6bcc90114da5fcd28a7d520b7c7/docs/reference.md#L5742-L5757). Test Firebase Installation ID registration separately because enabling it disables the token API that Expo needs. Check for dependency conflicts, duplicate Firebase initialization and duplicate notifications.
+
+Recheck upstream support before building a wrapper or native extension. Record incompatible configurations and test delivery separately from registration. Leave the implementation choice open until the PoC evidence is reviewed.
+
 ### Lifecycle management
 
 Modules should explicitly define the behavior of:
@@ -726,6 +752,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | --- | --- |
 | [Independently usable SDK modules](#architecture-constraints) | Current direction |
 | [Expo Exact as the initial framework target](#framework-strategy) | Current direction |
+| [One SDK for new Exact apps and migrations from React Native Firebase](../README.md#new-apps-and-migrations) | Current direction |
 | <a name="headless-first"></a>Recipes are [headless-first](RECIPES.md#headless-first). | Accepted |
 | <a name="engineering-governance"></a>[Engineering governance](ENGINEERING.md#engineering-governance): all eight areas are accepted. | Accepted |
 | <a name="specification-policy"></a>[Specification policy](ENGINEERING.md#specification-policy) | Accepted |
@@ -770,6 +797,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | [Capability Registry](#3-capability-registry) | Proposed |
 | [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
 | [Structured error and recovery contracts](#error-design) | Proposed |
+| [Firebase API mapping, migration guides and messaging options](#react-native-firebase-migration) | Proposed |
 | [Hardware adapter standard](#8-native-and-hardware-adapter-standard) | Proposed |
 | [Agent evaluation methodology](ENGINEERING.md#agent-evaluations) | Proposed |
 | [Recipe Standard](RECIPES.md) beyond the accepted headless-first requirement | Proposed |

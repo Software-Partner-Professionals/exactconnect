@@ -8,6 +8,15 @@ ExactKit is a planned collection of AI-native integrations for Expo Exact. Each 
 
 The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. The [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) lists six further Firebase integrations as P1. Supabase and Bluetooth Low Energy (BLE) are planned for after the Firebase MVP.
 
+## New apps and migrations
+
+We plan to support two starting points with the same independent modules.
+
+- **Build a new Expo Exact app.** Start with a feature such as [sign-in](docs/RECIPES.md#example-1--firebase-authentication). A developer or coding agent should be able to choose the modules, configure them, run the tests and recover from common errors. The app supplies its own screens.
+- **Migrate from React Native Firebase.** Start with a working feature and its tests. The goal is to keep the Firebase backend and reuse compatible TypeScript logic while adapting the client to Exact. The [migration proposal](docs/ARCHITECTURE.md#react-native-firebase-migration) explains which differences to check.
+
+Both paths should lead to the same working feature. We have yet to measure how much code can be reused or how much time either path saves.
+
 ## Documentation
 
 | I want to… | Start with |

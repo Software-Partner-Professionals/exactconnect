@@ -20,6 +20,8 @@ The Firebase-first MVP is planned. See the [roadmap checkpoint](ROADMAP.md#curre
 
 ## Integration workflow
 
+Choose a [starting point](../README.md#new-apps-and-migrations). For a new app, describe the feature and the test that proves it works. For a migration, inventory the React Native Firebase calls, existing backend contracts and platform behavior. Use the [migration questions](ARCHITECTURE.md#react-native-firebase-migration) to report gaps and unknowns before changing the app.
+
 1. Identify the capabilities required by the application.
 2. Select modules using their published manifests and compatibility records.
 3. Read the relevant module documentation, prerequisites and Agent Skills.
@@ -39,6 +41,7 @@ This is the intended workflow, not an available end-to-end integration procedure
 | Module-specific Agent Skills | Planned |
 | Headless application recipes | Planned |
 | Version and platform compatibility records | Planned |
+| React Native Firebase migration guides and per-operation comparisons | Proposed |
 | Integration diagnostics and verification guides | Planned |
 | Agent evaluation tasks and results | Planned |
 
