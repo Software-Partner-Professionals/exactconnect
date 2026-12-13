@@ -166,7 +166,7 @@ Platform-specific functionality may be exposed when it cannot be represented acc
 
 Prefer familiar names and argument order where the result, errors, permissions and lifecycle agree. Where they differ, expose the Exact behavior explicitly and show the required client change. [Exact does not run React Native plugins](https://github.com/expo/exact/blob/7e3c8e1d4482d6bcc90114da5fcd28a7d520b7c7/README.md#L111-L121). Matching imports or method names alone cannot establish compatibility.
 
-Each Firebase module would have a short migration guide with a before-and-after example and a failing case. For each operation, list the React Native Firebase and ExactKit versions, Exact revision, target platform, equivalent or gap and required edits. Record the [compatibility status](#continuous-maintenance) alongside the [verification level](ENGINEERING.md#verification-levels) and supporting test. Separate client changes from backend changes.
+Each Firebase module would have a short migration guide with a before-and-after example and a failing case. For each operation, record the versions of React Native Firebase and the target SDK module, the Exact revision and the target platform. Show the equivalent operation or explain the gap. Record the [compatibility status](#continuous-maintenance) alongside the [verification level](ENGINEERING.md#verification-levels) and supporting test. List required client edits separately from backend changes.
 
 | What the app uses | What to check during a migration |
 | --- | --- |
