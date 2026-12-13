@@ -5,9 +5,10 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 ## Current checkpoint
 
 - Foundation Decisions: complete (6/6 accepted).
-- Next stage: Technical Discovery.
+- Technical Discovery: complete.
+- Next stage: Proof of Concept.
 - Product code and engineering harness: not implemented.
-- Last updated: 2026-12-12.
+- Last updated: 2026-12-13.
 
 ## Delivery stages
 
@@ -16,8 +17,8 @@ Model experiments cannot replace the [four required reviews](ENGINEERING.md#laye
 | Stage | Scope and exit condition | Status |
 | --- | --- | --- |
 | Foundation Decisions | Accept MVP scope, licensing, engineering governance, specification-driven development, quality governance and success criteria. | Completed |
-| Technical Discovery | Inspect actual Exact and Firebase APIs, native SDKs, toolchains and external module packaging mechanisms. Record evidence, constraints and open questions. | Next |
-| Proof of Concept | Validate packaging, registration, integration and distribution of an external native module in Exact on the target platforms. Document failures and feasibility limitations. | Pending |
+| Technical Discovery | Inspect actual Exact and Firebase APIs, native SDKs, toolchains and external module packaging mechanisms. Record evidence, constraints and open questions. | Completed |
+| Proof of Concept | Validate packaging, registration, integration and distribution of an external native module in Exact on the target platforms. Document failures and feasibility limitations. | Next |
 | Technical Architecture | Refine module boundaries, contracts, packaging and verification design using discovery and PoC evidence. Obtain required architectural approvals. | Pending |
 | Engineering Harness | Implement the [GitHub Actions harness](ENGINEERING.md#mvp-harness-implementation) with reproducible checks, independent PR review, GitHub threads for fixes, JSON reports for automated checks, protected gates and baseline evaluations (OM-019, OM-021). | Pending |
 | MVP Implementation | Deliver approved Firebase P0 modules and applicable recipes, examples, skills, tests and compatibility records. Track P1 extensions separately according to the approved MVP scope. | Pending |
@@ -27,10 +28,12 @@ Model experiments cannot replace the [four required reviews](ENGINEERING.md#laye
 
 ## Resume here
 
-Start Technical Discovery with the [external native module question in Exact](ARCHITECTURE.md#open-questions). Inspect packaging, registration, integration and distribution on the target platforms. Verify the actual APIs, toolchains and platform constraints. Before the proof of concept, record sources, versions, unresolved questions and what the experiment must demonstrate.
+Test the [external native module question](ARCHITECTURE.md#open-questions) in clean Exact apps for iOS and Android. Use the [Swatch package exports](https://github.com/expo/exact/blob/d42561a7e219c01a728f1ac1324e64cfaa5435bd/packages/fixtures/swatch/package.json) as a reference. Install one external package, let Exact generate the extension map, build each app and record a native call on each platform.
+
+Discovery covered package selection with a supplied map. It did not establish native linking, execution, Firebase initialization or distribution. Record the sources, versions, unresolved questions and expected results before the experiment. Report the first failing step and the actual result for each target.
 
 Use the [task map](../AGENTS.md#task-map), [framework strategy](ARCHITECTURE.md#framework-strategy) and [verification standard](ENGINEERING.md#verification-standard). Do not treat illustrative APIs or packaging designs as verified. Do not start production implementation or introduce speculative infrastructure before the relevant evidence and approvals.
 
 ## Maintaining the roadmap
 
-Refer to stages by name and tasks by their stable IDs. Update the checkpoint, stage status and next action after each completed stage or material blocker. Link to evidence and tasks rather than duplicating their contents. Mark stages complete only after applicable verification and review. The stages express dependency order; discovery, verification and harness improvements may iterate as evidence warrants. No delivery dates are committed.
+Refer to stages by name and tasks by their stable IDs. Update the checkpoint, stage status and next action after each completed stage or material blocker. Link to evidence and tasks rather than duplicating their contents. Mark stages complete only after applicable verification and review. Verify each stage’s prerequisites before starting it, including Technical Discovery before the proof of concept. Revisit discovery, verification and harness work as evidence warrants. No delivery dates are committed.

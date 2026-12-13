@@ -6,7 +6,7 @@ This page is the entry point for coding agents and developers integrating Open M
 
 ## Current status
 
-Open Mobile is in the architecture and specification phase. The Firebase-first MVP is planned; no SDK installation commands, public package identifiers or verified compatibility claims are established here yet.
+The Firebase-first MVP is planned. See the [roadmap checkpoint](ROADMAP.md#current-checkpoint) for progress. There are no verified installation commands, public package identifiers or compatibility claims yet.
 
 ## Start here
 
