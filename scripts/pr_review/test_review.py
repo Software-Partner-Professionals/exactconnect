@@ -185,6 +185,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.comments[1]["in_reply_to_id"], self.comments[0]["id"])
         self.assertIn("Blocking", self.comments[1]["body"])
         self.assertIn("Remove c.", self.comments[1]["body"])
+        self.assertIn("discussion_r2", self.reviews[1]["body"])
         self.assertIn("Define c first.", self.comments[0]["body"])
         with self.assertRaises(r.Blocked):
             r.run(7)
@@ -225,7 +226,7 @@ class ReviewTests(unittest.TestCase):
         metadata = dict(FILE, additions=0, deletions=0, changes=0, patch=None)
         with patch.dict(FILE, metadata):
             self.diff = "diff --git a/doc.md b/doc.md\nold mode 100644\nnew mode 100755\n"
-            packet, lines = r.comparison(self.pr, None)
+            packet, lines, _ = r.comparison(self.pr, None)
             self.assertFalse(lines)
             self.assertIn("new mode 100755", packet)
             self.diff += "Binary files a/doc.md and b/doc.md differ\n"
@@ -373,6 +374,72 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaisesRegex(r.Blocked, "acceptance"):
                 r.run(7)
         self.assertFalse(self.calls)
+
+    def test_duplicate_json_keys_isolate_one_provider(self):
+        nested = json.dumps(dict(PASS, findings=[dict(FINDING, impact="Suggestion")]))
+        for text in ('{"verdict":"FAIL","verdict":"PASS","evidence":"ok","findings":[]}',
+                     nested.replace('"line": 2', '"line": 1, "line": 2')):
+            self.pr["title"] += "!"
+            count = len(self.reviews)
+
+            def duplicate(*args, text=text, **kwargs):
+                result = self.api(*args, **kwargs)
+                if isinstance(result, dict) and result.get("model") == "gpt-6.3-astra":
+                    result["output"][0]["content"][0]["text"] = text
+                return result
+            with patch.object(r, "api", side_effect=duplicate), self.assertRaises(r.Blocked):
+                r.run(7)
+            self.assertEqual(len(self.reviews), count + 3)
+
+    def test_credential_markers_block_the_packet(self):
+        for marker in ("-----BEGIN " + "PRIVATE KEY-----", "github_pat_" + "x" * 36, "sk-" + "x" * 24):
+            self.pr["body"] = "Example\n" + marker
+            with self.assertRaisesRegex(r.Blocked, "credential") as error:
+                r.run(7)
+            self.assertNotIn(marker, str(error.exception) + self.log.getvalue())
+        self.pr["body"] = "Check file changes"
+        patch_text = FILE["patch"].replace("+d", "+-----BEGIN " + "OPENSSH PRIVATE KEY-----")
+        self.diff = self.diff.replace(FILE["patch"], patch_text)
+        with patch.dict(FILE, patch=patch_text), self.assertRaisesRegex(r.Blocked, "credential"):
+            r.run(7)
+        self.assertFalse(self.calls)
+
+    def test_file_finding_requires_manual_follow_up(self):
+        self.pr.update(additions=0, deletions=0)
+        self.diff = "diff --git a/doc.md b/doc.md\nold mode 100644\nnew mode 100755\n"
+        finding = dict(FINDING, side="FILE", line=0, issue="Unexpected executable bit.")
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[finding])
+        self.answers["gpt-6.2-astra"] = dict(FAIL, verdict="BLOCKED", findings=[finding])
+        with patch.dict(FILE, additions=0, deletions=0, changes=0, patch=None):
+            for _ in range(2):
+                with self.assertRaises(r.Blocked):
+                    r.run(7)
+        self.assertFalse(self.comments)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 4)
+        for row in self.reviews[:2]:
+            self.assertIn("Manual review", row["body"])
+            self.assertIn("Unexpected executable bit", row["body"])
+        with self.assertRaises(r.Blocked):
+            r.verify(dict(FAIL, findings=[finding]), {}, {"other.md"})
+
+    def test_shared_remedy_keeps_both_explanations(self):
+        other = dict(FINDING, issue="The reference precedes its declaration.", fix="  define C First. ")
+        separate = dict(FINDING, issue="Missing example.", fix="Add an example.")
+        self.answers["gpt-6.3-astra"] = FAIL
+        self.answers["gpt-6.2-astra"] = dict(FAIL, findings=[other, separate])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 3)
+        self.assertEqual(self.comments[1]["in_reply_to_id"], self.comments[0]["id"])
+        self.assertIn(other["issue"], self.comments[1]["body"])
+        self.assertNotIn("in_reply_to_id", self.comments[2])
+        self.assertIn("discussion_r2", self.reviews[1]["body"])
+        self.pr["head"]["sha"] = "d" * 40
+        self.answers = {"gpt-6.3-astra": dict(FAIL, findings=[dict(other, fix="Declare it earlier.")])}
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(self.comments[-1]["in_reply_to_id"], self.comments[0]["id"])
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

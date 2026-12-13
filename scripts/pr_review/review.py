@@ -34,6 +34,21 @@ def require(condition, reason):
         raise Blocked(reason)
 
 
+def unique_keys(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "Duplicate JSON field")
+    return result
+
+
+def check_credentials(text):
+    # Reject recognizable credential formats before transfer. Never log a match.
+    pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
+               r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
+               r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
+               r"\bAuthorization:\s*(?:Basic|Bearer)\s+[A-Za-z0-9._~+/-]{12,}")
+    require(not re.search(pattern, text, re.IGNORECASE), "Possible credential. Review manually.")
+
+
 def api(host, path, token, body=None, headers=None):
     """Use fixed HTTPS origins. Never follow redirects or log remote bodies."""
     fields = {"User-Agent": "pr-review", "Content-Type": "application/json", **(headers or {})}
@@ -49,7 +64,7 @@ def api(host, path, token, body=None, headers=None):
             data = response.read(MAX_PACKET + 1)
             require(len(data) <= MAX_PACKET, "Review diff exceeds budget. Review manually.")
             return data.decode("utf-8")
-        return json.load(response)
+        return json.load(response, object_pairs_hook=unique_keys)
     finally:
         conn.close()
 
@@ -232,13 +247,17 @@ def comparison(pr, sdk):
         require(patch == (file.get("patch") or ""), "Mismatched GitHub patch")
         lines.update(changed_lines(file, rest))
     require(len(lines) == pr["additions"] + pr["deletions"], "Incomplete PR diff")
-    packet = json.dumps({
+    fields = {
         "repository": os.environ["GITHUB_REPOSITORY"], "number": pr["number"],
         "base": base, "head": head, "sdk": sdk, "rules": source_rules(base, sdk),
         "title": pr["title"], "description": pr["body"] or "", "diff": diff,
-    }, ensure_ascii=False)
+    }
+    for value in fields.values():
+        if isinstance(value, str):
+            check_credentials(value)
+    packet = json.dumps(fields, ensure_ascii=False)
     require(len(packet.encode()) <= MAX_PACKET, "Review packet exceeds budget. Review manually.")
-    return packet, lines
+    return packet, lines, {file["filename"] for file in files}
 
 
 def check_current(pr, sdk):
@@ -260,7 +279,7 @@ SCHEMA = record({
     "evidence": STRING,
     "findings": {"type": "array", "items": record({
         "path": STRING, "line": {"type": "integer"},
-        "side": {"type": "string", "enum": ["RIGHT", "LEFT"]},
+        "side": {"type": "string", "enum": ["RIGHT", "LEFT", "FILE"]},
         "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
         "impact": {"type": "string", "enum": ["Blocking", "Suggestion"]},
         "issue": STRING, "fix": STRING,
@@ -277,6 +296,9 @@ verified findings.
 PASS allows suggestions only. FAIL requires a Blocking finding. Report distinct fixes,
 each on an exact changed line (RIGHT for additions, LEFT for deletions) with observed
 behavior and consequence in issue and an actionable fix. P0 is most urgent.
+For a file-level problem with no suitable changed line (such as a mode change
+or rename), set side FILE and line 0. Describe the problem in evidence and
+use BLOCKED for manual review unless a verified blocker already requires FAIL.
 Use plain text without markup, URLs, mentions, private data or credentials."""
 
 
@@ -318,7 +340,7 @@ def ask(model, packet):
         version, session = result["modelVersion"], result["responseId"]
     require(re.fullmatch(re.escape(model) + r"(?:-\d[\d.-]*)?", version) and session.strip(),
             "Provider did not confirm the requested model and session")
-    return version, session, json.loads(text)
+    return version, session, json.loads(text, object_pairs_hook=unique_keys)
 
 
 def validate(value, schema=SCHEMA):
@@ -333,14 +355,14 @@ def validate(value, schema=SCHEMA):
         for item in value:
             validate(item, schema["items"])
     elif kind == "integer":
-        require(type(value) is int and value > 0, "Invalid line")
+        require(type(value) is int and value >= 0, "Invalid line")
     else:
         require(kind == "string" and type(value) is str and value.strip() and len(value) <= 1600,
                 "Invalid or empty evidence")
         require("enum" not in schema or value in schema["enum"], "Invalid category")
 
 
-def verify(answer, lines):
+def verify(answer, lines, files=()):
     validate(answer)
     plain(answer["evidence"])
     blocking = False
@@ -348,17 +370,23 @@ def verify(answer, lines):
     for finding in answer["findings"]:
         plain(finding["issue"])
         plain(finding["fix"])
-        require((finding["path"], finding["side"], finding["line"]) in lines,
-                "Finding outside changed lines")
-        identity = location(finding, issue_key(finding))
-        require(identity not in identities, "Duplicate finding in one response")
-        identities.add(identity)
+        if finding["side"] == "FILE":
+            require(finding["path"] in files and finding["line"] == 0 and answer["verdict"] != "PASS",
+                    "File finding requires manual review")
+            plain(finding["path"])
+        else:
+            require((finding["path"], finding["side"], finding["line"]) in lines,
+                    "Finding outside changed lines")
+        keys = finding_keys(finding)
+        require(identities.isdisjoint(keys), "Duplicate finding in one response")
+        identities.update(keys)
         blocking |= finding["impact"] == "Blocking"
     if answer["verdict"] != "BLOCKED":
         require((answer["verdict"] == "FAIL") == blocking, "Verdict contradicts findings")
 
 
 def plain(text):
+    check_credentials(text)
     # Quote model prose as inert Markdown. Model text never enters the runner log.
     text = " ".join(text.split())
     require(not re.search(r"https?://|www\.|@|-----BEGIN |\b(?:sk-|gh[pousr]_)[\w-]{12,}", text, re.IGNORECASE),
@@ -367,7 +395,7 @@ def plain(text):
 
 
 def prefix(key, model):
-    return f"<!-- four-model-review:v4 {key} {model} "
+    return f"<!-- four-model-review:v5 {key} {model} "
 
 
 def signing_key():
@@ -436,13 +464,12 @@ def previous(path, key, head):
     return found
 
 
-def issue_key(finding):
-    issue = " ".join(finding["issue"].lower().split())
-    return hashlib.sha256(issue.encode()).hexdigest()
-
-
-def location(row, identity):
-    return row["path"], row["side"], row["line"], identity
+def finding_keys(row, digests=None):
+    if digests is None:
+        digests = [hashlib.sha256(" ".join(row[k].casefold().split()).encode()).hexdigest()
+                   for k in ("issue", "fix")]
+    return tuple((row["path"], row["side"], row["line"], kind, digest)
+                 for kind, digest in zip(("issue", "fix"), digests))
 
 
 def threads(path):
@@ -452,28 +479,37 @@ def threads(path):
     if not comments:
         return {}
     trusted = set()
+    trusted_replies = set()
     for review in bot_reviews(path):
-        marker = re.match(r"<!-- four-model-review:v4 ([a-f0-9]{64}) (\S+) ", review["body"])
+        marker = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", review["body"])
         if marker and marker[2] in MODELS:
             try:
                 verified_verdict(review, marker[1], marker[2], comments, historical=True)
                 trusted.add(review["id"])
+                trusted_replies.update(int(i) for i in re.findall(
+                    r"^<!-- shared:\d+:(\d+) -->$", review["body"], re.MULTILINE))
             except (Blocked, *REQUEST_ERRORS):
                 continue
     known = {}
     for row in comments.values():
         if not by_bot(row) or row.get("in_reply_to_id") or not row.get("line"):
             continue
-        marker = re.search(r"<!-- finding:([a-f0-9]{64}) -->$", row["body"])
+        marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", row["body"])
         if marker:
-            key = location(row, marker[1])
-            valid = row["pull_request_review_id"] in trusted and key not in known
-            known[key] = (row, {row["body"]: row}) if valid else None
-    by_root = {thread[0]["id"]: thread[1] for thread in known.values() if thread}
+            thread = (row, {row["body"]: row})
+            for key in finding_keys(row, marker.groups()):
+                valid = row["pull_request_review_id"] in trusted and key not in known
+                known[key] = thread if valid else None
+    by_root = {thread[0]["id"]: thread for thread in known.values() if thread}
     for row in comments.values():
         root = row.get("in_reply_to_id")
         if by_bot(row) and root in by_root:
-            by_root[root][row["body"]] = row
+            thread = by_root[root]
+            thread[1][row["body"]] = row
+            marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", row["body"])
+            if marker and row["id"] in trusted_replies:
+                for key in finding_keys(thread[0], marker.groups()):
+                    known[key] = thread if known.get(key, thread) is thread else None
     return known
 
 
@@ -489,13 +525,17 @@ def publish(pr, sdk, key, model, version, answer, known):
     comments = {}
     discussions = {}
     for finding in answer["findings"]:
-        digest = issue_key(finding)
-        identity = location(finding, digest)
-        note = (f"**[{finding['priority']}] {finding['impact']}** "
-                f"{plain(finding['issue'])} {plain(finding['fix'])}\n\n<!-- finding:{digest} -->")
-        if identity in known:
-            require(known[identity], "Unverified previous discussion")
-            first, notes = known[identity]
+        text = (f"**[{finding['priority']}] {finding['impact']}** "
+                f"{plain(finding['issue'])} {plain(finding['fix'])}")
+        if finding["side"] == "FILE":
+            body.append(f"**Manual review** {plain(finding['path'])}\n\n{text}")
+            continue
+        keys = finding_keys(finding)
+        note = f"{text}\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
+        matches = [known[k] for k in keys if k in known]
+        if matches:
+            require(all(matches) and all(t is matches[0] for t in matches), "Unverified previous discussion")
+            first, notes = matches[0]
             root = int(first["id"])
             if note not in notes:
                 check_current(pr, sdk)
@@ -504,14 +544,15 @@ def publish(pr, sdk, key, model, version, answer, known):
                         and reply["in_reply_to_id"] == root, "Could not verify follow-up")
                 notes[note] = reply
             note_id = int(notes[note]["id"])
+            known.update(dict.fromkeys(keys, matches[0]))
             discussions[root] = first
             discussions[note_id] = notes[note]
             body.append(f"<!-- shared:{root}:{note_id} -->")
             link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/{pr['number']}"
-            body.append(f"[Shared finding]({link}#discussion_r{root})")
+            body.append(f"[Shared finding]({link}#discussion_r{note_id})")
             continue
-        comments[identity] = {"path": finding["path"], "side": finding["side"],
-                              "line": finding["line"], "body": note}
+        comments[keys] = {"path": finding["path"], "side": finding["side"],
+                          "line": finding["line"], "body": note}
     prose = "\n\n".join(body)
     digest = receipt(key, model, verdict, prose, comments.values(), discussions)
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
@@ -526,10 +567,11 @@ def publish(pr, sdk, key, model, version, answer, known):
     if comments:
         inline = [row for row in pages(path + "/comments")
                   if row["pull_request_review_id"] == posted["id"] and by_bot(row)]
-        for identity, expected in comments.items():
+        for keys, expected in comments.items():
             matches = [row for row in inline if all(row.get(k) == v for k, v in expected.items())]
             require(len(matches) == 1, "Could not verify GitHub discussion")
-            known[identity] = (matches[0], {expected["body"]: matches[0]})
+            thread = (matches[0], {expected["body"]: matches[0]})
+            known.update(dict.fromkeys(keys, thread))
 
 
 def run(number):
@@ -541,7 +583,7 @@ def run(number):
     signing_key()
     pr = live_base(pr)
     sdk = sdk_revision()
-    packet, lines = comparison(pr, sdk)
+    packet, lines, files = comparison(pr, sdk)
     key = round_key(pr, sdk)
     check_current(pr, sdk)
     done = previous(path, key, pr["head"]["sha"])
@@ -557,7 +599,7 @@ def run(number):
                 version, session, answer = job.result()
                 require(session not in sessions, "Provider reused a session")
                 sessions.add(session)
-                verify(answer, lines)
+                verify(answer, lines, files)
                 ready[model] = (version, answer)
             except Blocked as error:
                 print(f"{model} unavailable: {error}")
@@ -567,7 +609,7 @@ def run(number):
         failed = False
         for model, (version, answer) in ready.items():
             try:
-                if answer["findings"] and known is None:
+                if known is None and any(f["side"] != "FILE" for f in answer["findings"]):
                     known = threads(path)
                 publish(pr, sdk, key, model, version, answer, known)
             except (Blocked, *REQUEST_ERRORS) as error:

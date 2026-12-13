@@ -41,7 +41,9 @@ another commit, verify the new comparison and repeat the trigger without edits.
 Put the intended outcome and acceptance checks in the PR description. An empty
 description or a template containing only HTML comments stops provider calls.
 Reviewers should return BLOCKED if they lack context and include any confirmed
-findings. A blocked review still fails the job.
+findings. A blocked review still fails the job. The script checks the description,
+rules and diff for common credential formats before sending them. This check
+cannot detect every secret. Inspect changes before pushing or labeling a fork.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
@@ -92,13 +94,16 @@ callers to the reviewed workflow commit.
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
 A manual review is required for binary or incomplete patches, packets larger
 than 240,000 bytes, unsupported Git paths, file-level findings or missing context.
+File findings appear in the signed review under **Manual review** with a FAIL
+or BLOCKED verdict. Maintainers verify them and open or reuse a file discussion.
 Retries verify an HMAC-SHA256 signature over the repository, comparison, model,
 verdict, review text, inline comments and shared replies. A missing key blocks
 provider calls. After key rotation, verify older receipts manually and start
 a fresh comparison. A recurring finding can still match an old discussion whose
 signature no longer verifies. Complete that review and reconcile the existing
 thread manually. A fresh comparison alone cannot authenticate that thread.
-A changed priority, impact or remedy for the same issue goes into a reply.
+At the same location, matching issue text or a matching remedy reuses the thread.
+Different assessments appear as replies linked from their respective reviews.
 The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews
 and reports the failure. Inspect existing posts before retrying.
