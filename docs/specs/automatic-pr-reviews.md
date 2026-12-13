@@ -38,6 +38,11 @@ another commit, verify the new comparison and repeat the trigger without edits.
 
 ## Operation
 
+Put the intended outcome and acceptance checks in the PR description. An empty
+description or a template containing only HTML comments stops provider calls.
+Reviewers should return BLOCKED if they lack context and include any confirmed
+findings. A blocked review still fails the job.
+
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Bulk runs rotate through groups of up to
@@ -89,8 +94,10 @@ A manual review is required for binary or incomplete patches, packets larger
 than 240,000 bytes, unsupported Git paths, file-level findings or missing context.
 Retries verify an HMAC-SHA256 signature over the repository, comparison, model,
 verdict, review text, inline comments and shared replies. A missing key blocks
-provider calls. After key rotation, manually verify older receipts and start
-a fresh comparison before relying on automation.
+provider calls. After key rotation, verify older receipts manually and start
+a fresh comparison. A recurring finding can still match an old discussion whose
+signature no longer verifies. Complete that review and reconcile the existing
+thread manually. A fresh comparison alone cannot authenticate that thread.
 A changed priority, impact or remedy for the same issue goes into a reply.
 The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews

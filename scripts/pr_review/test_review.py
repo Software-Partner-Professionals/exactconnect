@@ -317,6 +317,63 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         self.assertFalse(self.reviews)
 
+    def test_unrelated_authorless_history_is_ignored(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.reviews.append({"user": None})
+        self.comments.append({"user": None, "id": 1, "pull_request_review_id": 1})
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 5)
+        self.assertEqual(len(self.comments), 2)
+        self.comments[-1]["user"] = None
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+
+    def test_recurring_finding_after_key_rotation_needs_manual_review(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        os.environ["REVIEW_RECEIPT_KEY"] = "rotated-key" * 4
+        self.pr["head"]["sha"] = "d" * 40
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(len(self.reviews), 7)
+        self.assertFalse(any("discussion_r1" in row["body"] for row in self.reviews))
+
+    def test_discussion_outage_does_not_suppress_clean_reviews(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+
+        def unavailable(path, body=None):
+            if path.startswith("pulls/7/comments?"):
+                raise r.Blocked("No discussion history")
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=unavailable), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertFalse(self.comments)
+        r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_blocked_with_a_verified_finding_is_preserved(self):
+        self.answers["gpt-6.3-astra"] = dict(FAIL, verdict="BLOCKED")
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertIn("BLOCKED", self.reviews[0]["body"])
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn("Blocking", self.comments[0]["body"])
+
+    def test_missing_acceptance_context_stops_provider_calls(self):
+        for body in (None, "", "  ", "<!-- Add acceptance checks here -->"):
+            self.pr["body"] = body
+            with self.subTest(body=body), self.assertRaisesRegex(r.Blocked, "acceptance"):
+                r.run(7)
+        self.assertFalse(self.calls)
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])
