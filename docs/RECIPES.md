@@ -80,7 +80,7 @@ and leaves the user signed out.
 
 ```mermaid
 stateDiagram-v2
-    accTitle: Proposed authentication states
+    accTitle: Proposed authentication states for startup, sign-in and sign-out
     accDescr {
         Startup ends in signedIn if a session is restored, otherwise
         signedOut. A successful sign-in leads to signedIn. A failed
