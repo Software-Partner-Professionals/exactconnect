@@ -55,9 +55,9 @@ Route reviews using protected rules based on the change scope, affected contract
 
 Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
-For each model that returns a verdict, maintainers submit a separate GitHub pull request review with the `COMMENT` event on the reviewed head. Each review appears in the PR conversation, even for a clean pass. Include the provider, exact model, role, verdict, both commit IDs and a brief supporting fact or link. Link to shared findings instead of repeating them. On public PRs, use only public evidence and accessible links.
+Maintainers submit a separate GitHub pull request review for every model verdict, including clean passes and additional specialist reviews. Use the `COMMENT` event on the reviewed head, even when two sessions use the same model. Include the provider, exact model, role, verdict, both commit IDs and a brief supporting fact or link. Link to shared findings instead of repeating them. On public PRs, use only public evidence and accessible links.
 
-A summary or protected check cannot replace these reviews. Do not generate separate PR review reports or empty threads. Every required reviewer, including additional specialists, must pass on the current comparison. Unresolved blockers prevent merge. Repeat affected checks after edits.
+Before merging, verify that each required reviewer has a separate passing review in the PR conversation for the current base and head. A missing post blocks merge. A summary or protected check cannot replace these reviews. Do not generate separate PR review reports or empty threads. Unresolved blockers prevent merge. Repeat affected checks after edits.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
