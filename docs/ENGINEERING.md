@@ -435,16 +435,16 @@ explains what the arrows mean.
 
 Check that labels are legible and arrows match the text in
 [GitHub’s Markdown preview][preview] or a local render. To preview the
-authentication example locally, install
-[Mermaid CLI](https://github.com/mermaid-js/mermaid-cli) and run this from
-the repository root. Both examples were tested with
-`@mermaid-js/mermaid-cli@11.12.0`.
+authentication example locally, run the following from the repository root
+with Node.js and npm installed. The command uses the tested version of
+[Mermaid CLI](https://github.com/mermaid-js/mermaid-cli).
 
 [preview]: https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams#creating-mermaid-diagrams
 
 ```sh
 preview=$(mktemp -d) &&
-  mmdc -i docs/RECIPES.md -o "$preview/recipes.md" &&
+  npx --package=@mermaid-js/mermaid-cli@11.12.0 mmdc \
+    -i docs/RECIPES.md -o "$preview/recipes.md" &&
   printf 'Preview files in %s\n' "$preview"
 ```
 

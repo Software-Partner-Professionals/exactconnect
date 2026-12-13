@@ -51,11 +51,12 @@ flowchart TD
     V -. verifies .-> N
 ```
 
-Applications and agents can use SDK modules directly or through recipes.
-The capability registry describes SDK modules. Skills guide agents through
-recipes and help them find modules in the registry. A module can use a
-framework adapter and native code to access platform APIs, vendor SDKs or
-devices. Verification covers recipes, modules and native implementations.
+Applications and coding agents can use Agent Skills, follow application
+recipes or call SDK modules directly. Skills guide agents through recipes
+and the capability registry, which describes the modules. Recipes use
+SDK modules. A module can call a framework adapter, which delegates to
+native code to reach platform APIs, vendor SDKs or devices. Verification
+covers recipes, modules and native implementations.
 
 These layers represent responsibilities rather than mandatory runtime dependencies.
 
