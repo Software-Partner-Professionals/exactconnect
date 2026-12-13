@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
+| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Follow the [merge authority rules](#merge-authority). Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -51,7 +51,7 @@ Software Partner Professionals (SPP) maintainers arrange four independent review
 
 Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
 
-Significant changes require independent review. Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
+Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
 Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
 
@@ -60,6 +60,12 @@ Use a protected check or a maintainer’s GitHub review for a short status with 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
 Protect quality policies, review routing, gate configuration and evaluation criteria from unilateral modification by implementation agents. Reducing required checks or review scope and changing protected policies or accepted evaluation criteria requires approval. Enforce separation of duties and existing human approval boundaries. The harness governs agents, not the reverse.
+
+### Merge authority
+
+While Open Mobile has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
+
+Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. When a second maintainer starts work, remove the exception before the next merge. From then on, require a different maintainer to approve and merge the PR.
 
 ### MVP harness implementation
 
