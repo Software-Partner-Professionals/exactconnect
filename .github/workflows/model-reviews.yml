@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: PR number (leave empty for all open PRs)
+        description: PR number (leave empty for this six-hour batch)
         type: string
   workflow_call:
     inputs:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: bece1bdb7876e4b220b6c95ded73428b3bc77859
+          ref: 68700981d97a2d321ceeb41f7a65cd113cad46f9
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -65,7 +65,9 @@ jobs:
 
   review:
     needs: select
-    if: needs.select.outputs.numbers != '[]'
+    if: >-
+      needs.select.result == 'success' &&
+      needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
     name: Review PR ${{ matrix.pr }}
     strategy:
       fail-fast: false
@@ -88,7 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: bece1bdb7876e4b220b6c95ded73428b3bc77859
+          ref: 68700981d97a2d321ceeb41f7a65cd113cad46f9
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
