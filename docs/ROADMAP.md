@@ -5,8 +5,9 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 ## Current checkpoint
 
 - Foundation Decisions: complete (6/6 accepted).
-- Next technical stage: Technical Discovery.
+- Next stage: Technical Discovery.
 - Product code and engineering harness: not implemented.
+- Last updated: 2026-12-12.
 
 ## Delivery stages
 
@@ -24,8 +25,10 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 
 ## Resume here
 
-Use the [task map](../AGENTS.md) to find the sources for your task. Technical Discovery starts with how external native modules are packaged and distributed in Expo Exact. Verify actual APIs, toolchains and platform constraints and record the evidence before moving to the proof of concept.
+Start Technical Discovery with the [external native module question in Exact](ARCHITECTURE.md#open-questions). Inspect packaging, registration, integration and distribution on the target platforms. Verify the actual APIs, toolchains and platform constraints. Before the proof of concept, record sources, versions, unresolved questions and what the experiment must demonstrate.
+
+Use the [task map](../AGENTS.md#task-map), [framework strategy](ARCHITECTURE.md#framework-strategy) and [verification standard](ENGINEERING.md#verification-standard). Do not treat illustrative APIs or packaging designs as verified. Do not start production implementation or introduce speculative infrastructure before the relevant evidence and approvals.
 
 ## Maintaining the roadmap
 
-Update the checkpoint, stage status and next action after each completed stage or material blocker. Link to evidence and tasks rather than duplicating their contents. Mark stages complete only after applicable verification and review. The stages express dependency order; discovery, verification and harness improvements may iterate as evidence warrants. No delivery dates are committed.
+Refer to stages by name and tasks by their stable IDs. Update the checkpoint, stage status and next action after each completed stage or material blocker. Link to evidence and tasks rather than duplicating their contents. Mark stages complete only after applicable verification and review. The stages express dependency order; discovery, verification and harness improvements may iterate as evidence warrants. No delivery dates are committed.
