@@ -400,6 +400,8 @@ These are proposed experiments for [OM-021](BACKLOG.md#engineering-harness-follo
 
 For the first two comparisons, hold the agent, tools, platform versions, test data, budget and acceptance tests constant within each pair. Repeat independently and include failures. For discovery, exclude preinstalled ExactKit skills, project instructions and prior conversation hints. Report missing observations explicitly. Choosing a package in a trial does not establish real-world adoption.
 
+For migration and notification discovery, report each result by [operating system and version](#verification-evidence). Mark untested platforms explicitly.
+
 ### Evaluation metrics
 
 Measure outcomes such as:
