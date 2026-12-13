@@ -12,7 +12,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Context Engineering | Task Router, progressive disclosure and scoped instructions; evaluate optional code and knowledge graph navigation tools later. |
 | Engineering Harness | Reproducible workflows, GitHub Actions orchestration for the MVP, automated enforcement and continuous improvement from actual task outcomes. |
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
-| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Agents must never merge their own PRs. Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
+| Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Follow the [merge authority rules](#merge-authority). Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
@@ -32,7 +32,7 @@ Maintainers coordinate changes to shared rules and contracts.
 1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
 2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
 3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
-4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
+4. This check applies to every public push, including single-repository changes, regardless of document ownership. Before the first push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
 5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits in a maintainer-only tracking task. Keep private references there. In public tasks, provide only public links and a self-contained summary of the outcome. Track checks separately and keep the task open until every affected repository is verified.
 
 ## Architecture enforcement
@@ -45,15 +45,29 @@ Start with existing tools, linters, schema validators, architecture tests and sm
 
 ## Layered verification and independent review
 
-Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Reviewers should work in separate contexts where practical, and support significant findings with evidence. Multiple model providers are an optional experiment, not a requirement or a guarantee of independence.
+Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Support significant findings with evidence.
 
-Significant changes require independent review. Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
+Software Partner Professionals (SPP) maintainers arrange four independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details, session identifiers and credentials out of public discussions.
 
-Return concise, schema-validated review results with reviewer identity or role, source revision, status, rule, severity, affected location, finding, evidence and required action where applicable. Every mandatory review requires a valid, current report with passing status and supporting evidence. Bind results to the reviewed revision. Resolve blockers, invalidate affected results after edits and repeat the affected checks.
+Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
+
+Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
+
+Maintainers post one GitHub review thread per distinct fix. Combine findings that require the same change. Anchor it to the affected diff line or to the file when no line fits. Label it **Blocking** or **Suggestion**, explain the impact with evidence and propose a concrete fix. Reuse an existing thread for the same issue. Verify the fix or agreed disposition before resolving it. An outdated or closed thread alone does not prove a fix.
+
+Maintainers submit a separate GitHub pull request review for every model verdict, including clean passes and additional specialist reviews. Use the `COMMENT` event on the reviewed head, even when two sessions use the same model. Include the provider, exact model, role, verdict, both commit IDs and a brief supporting fact or link. Link to shared findings instead of repeating them. On public PRs, use only public evidence and accessible links.
+
+Before merging, verify that each required reviewer has a separate passing review in the PR conversation for the current base and head. A missing post blocks merge. A summary or protected check cannot replace these reviews. Do not generate separate PR review reports or empty threads. Unresolved blockers prevent merge. Repeat affected checks after edits.
 
 Deterministic policy rules evaluate mandatory check statuses and unresolved blocking findings. Agents must respect the resulting gate decision. Semantic disagreements require independent review or human judgment. Majority voting and self-approval cannot resolve them.
 
 Protect quality policies, review routing, gate configuration and evaluation criteria from unilateral modification by implementation agents. Reducing required checks or review scope and changing protected policies or accepted evaluation criteria requires approval. Enforce separation of duties and existing human approval boundaries. The harness governs agents, not the reverse.
+
+### Merge authority
+
+While Open Mobile has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
+
+Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. As soon as a second maintainer joins, remove the GitHub exception and restore the usual approval rules. Authors and agents must then leave their own PRs for someone else to merge.
 
 ### MVP harness implementation
 
@@ -62,10 +76,10 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- Structured JSON review and verification reports, validated against versioned schemas and bound to the reviewed revision.
+- Individual model reviews and threads for fixes tied to the reviewed commits. Validate all automated verification reports from the harness against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
-Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Select concrete verification tools, LLM providers and models, thresholds, required reviewer combinations and review budgets experimentally using measured quality, cost and latency. This is the accepted implementation direction, not a claim that the harness is operational.
+Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
 
 Maintain reproducible bootstrap, build, lint, test and verification workflows.
 
@@ -430,7 +444,7 @@ Use focused PRs, applicable automated checks and independent review, then verify
 
 ### Documentation gate
 
-Include documentation in the merge and release candidate. Apply the [documentation verification layers](#documentation-verification-layers) and [protected review routing and report requirements](#layered-verification-and-independent-review) to affected documentation and code changes.
+Include documentation in the merge and release candidate. Apply the [documentation verification layers](#documentation-verification-layers) and [protected review routing and thread requirements](#layered-verification-and-independent-review) to affected documentation and code changes.
 
 For public API or capability changes, verify the corresponding contracts, documentation, examples, manifests, skills, recipes, compatibility evidence and Agent Resources. Review the release candidate against its actual version and packaged contents. Missing, blocked or failed mandatory checks, stale or unsupported compatibility claims, and unresolved blocking review findings prevent the applicable merge or release.
 
