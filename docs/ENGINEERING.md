@@ -27,7 +27,7 @@ Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Sc
 
 For a given capability, keep approval boundaries, public contracts, observable behavior, test expectations and release criteria consistent across Open Mobile repositories. Repository access, review instructions for maintainers, license notices and local work history may differ.
 
-Maintainers coordinate changes to shared rules and contracts.
+Maintainers update shared SDK standards and public contracts in this repository first, then adapt the affected sections for other repositories. Keep company procedures and private audit records out of public changes.
 
 1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
 2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.

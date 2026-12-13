@@ -1,14 +1,22 @@
 # AGENTS.md
 
-Open Mobile provides reusable mobile application capabilities for developers and AI agents. Expo Exact is the initial target. See the [product overview](README.md).
+Open Mobile is designing reusable mobile integrations for Expo Exact. See the [product overview](README.md).
 
 ## Start a task
+
+**For every Open Mobile team task**, start on the team board. Search all cards, including drafts, by outcome and repository. Reuse the matching card or create a draft in **Todo** if none fits. Set **In Progress** when work starts. **External contributors** can use a public issue or PR and need no board access.
+
+Write in plain English. Give each card one useful result and a way to check it. Put five-minute fixes, tests and review feedback on the same checklist. Split work only when each part has a useful result of its own. Cut buzzwords, repeated background and activity logs.
+
+**Update the team card.** For every team task, record the result, branch, commit, PR and checks as applicable before stopping. Keep the card **In Progress** while blocked or awaiting review or merge. Name the blocker and next action. Set **Done** only after verification and all required reviews and merges across affected repositories. Keep restricted details off the board.
 
 1. Confirm the requested outcome. When resuming the project, start at the [roadmap checkpoint](docs/ROADMAP.md#resume-here).
 2. Use the task map to read the relevant requirements and accepted decisions. Inspect local instructions, implementation, contracts, specifications and tests before editing. Load applicable Agent Skills and prefer existing reference implementations. Verify actual APIs, dependency versions and framework behavior.
 3. Classify the work under the [specification policy](docs/ENGINEERING.md#specification-policy) and record verifiable acceptance criteria. Make the smallest change within the approved scope. Start implementation, add infrastructure or scaffold modules only when the task explicitly calls for it. Treat illustrative examples as proposals and verify implementation claims against code and evidence.
 
 ## Repository rules
+
+- **Update shared SDK standards here first.** Propose changes to common rules, architecture decisions, integration guidance and recipe standards in this repository. Maintainers [coordinate updates](docs/ENGINEERING.md#shared-standards-across-repositories) across repositories. Each repository tracks its own progress and contributor instructions.
 
 - **Ask first.** Obtain explicit human approval before breaking public contracts, publishing releases, or changing architecture, module standards, significant production dependencies, security or licensing policy, or global agent rules. Keep accepted decisions in force until an approved change takes effect. Follow the [specification lifecycle](docs/ENGINEERING.md#specification-lifecycle) for scope extensions or changes to accepted criteria and [decision management](docs/ARCHITECTURE.md#decision-management) for architecture changes.
 - **Protect the repository.** Use a task-scoped branch, a focused PR, Conventional Commits and separate worktrees for parallel work. Preserve contributors' changes and surface conflicts. Run applicable CI checks for code changes. Follow the [independent review requirements](docs/ENGINEERING.md#layered-verification-and-independent-review). Merge requires human authorization. Follow the [rules for merging your own PR](docs/ENGINEERING.md#merge-authority). Use a PR unless branch protections permit an [explicitly requested minor documentation edit on `main`](docs/ENGINEERING.md#documentation-gate). Apply the [documentation gate](docs/ENGINEERING.md#documentation-gate) and [release gates](docs/ENGINEERING.md#release-gates).
