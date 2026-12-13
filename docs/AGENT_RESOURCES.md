@@ -50,7 +50,7 @@ Add links to actual resources here as they become available. Link to authoritati
 
 Discoverability by Design is an accepted product principle. Maintain English, Markdown-first, version-aware documentation with explicit prerequisites, working examples, limitations and verification evidence.
 
-The [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0) tracks the outstanding release requirements. Link real resources as they become available.
+The [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0) tracks the outstanding release requirements.
 
 Potential delivery channels to evaluate as the documentation matures:
 
