@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
@@ -83,7 +84,13 @@ def select(event):
         require(re.fullmatch(r"[1-9][0-9]*", str(number)), "Enter a positive PR number")
         candidates = [github(f"pulls/{number}")]
     else:
-        candidates = pages("pulls")  # defaults to open
+        # Rotate before filtering completed rounds so persistent failures cannot
+        # monopolize the matrix. Each scheduled window is six hours.
+        ready = sorted((pr for pr in pages("pulls") if eligible(pr)), key=lambda pr: pr["number"])
+        batch = 64
+        windows = max(1, (len(ready) + batch - 1) // batch)
+        start = (int(time.time() // 21600) % windows) * batch
+        candidates = ready[start:start + batch]
     sdk = sdk_revision()
     chosen = []
     for pr in candidates:
@@ -122,25 +129,44 @@ def round_key(pr, sdk):
 
 def sdk_revision():
     if os.environ.get("INCLUDE_SDK") == "true":
-        return api("api.github.com", f"/repos/{SDK}/commits/main", None)["sha"]
+        return api("api.github.com", f"/repos/{SDK}/commits/main", os.environ["GH_TOKEN"])["sha"]
     return None
 
 
+def policy_text(doc):
+    size = doc.get("size")
+    require(doc.get("encoding") == "base64" and type(size) is int and 0 < size <= MAX_PACKET,
+            "Missing or oversized policy document")
+    data = base64.b64decode("".join(doc["content"].splitlines()), validate=True)
+    text = data.decode("utf-8")
+    require(len(data) == size and text.strip(), "Incomplete policy document")
+    return text
+
+
 def source_rules(base, sdk):
-    doc = github(f"contents/AGENTS.md?ref={base}")
-    rules = base64.b64decode(doc["content"]).decode("utf-8")
-    local = github(f"contents/docs/ENGINEERING.md?ref={base}")
-    rules += "\n" + base64.b64decode(local["content"]).decode("utf-8")
+    rules = [policy_text(github(f"contents/{name}?ref={base}"))
+             for name in ("AGENTS.md", "docs/ENGINEERING.md")]
     if sdk:
-        doc = api("api.github.com", f"/repos/{SDK}/contents/docs/ENGINEERING.md?ref={sdk}", None)
-        rules += "\n" + base64.b64decode(doc["content"]).decode("utf-8")
-    return rules
+        doc = api("api.github.com", f"/repos/{SDK}/contents/docs/ENGINEERING.md?ref={sdk}",
+                  os.environ["GH_TOKEN"])
+        rules.append(policy_text(doc))
+    return "\n".join(rules)
 
 
 def metadata_only(file, metadata):
     """Allow only Git headers that establish an unchanged blob."""
     if file["additions"] or file["deletions"] or file["changes"]:
         return False
+    if file["status"] in ("added", "removed"):
+        empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        added = file["status"] == "added"
+        kind = "new" if added else "deleted"
+        match = re.fullmatch(rf"{kind} file mode 100(?:644|755)\nindex ([0-9a-f]+)\.\.([0-9a-f]+)\n", metadata)
+        if not match:
+            return False
+        absent, blob = match.groups() if added else match.groups()[::-1]
+        return (file.get("sha") == empty and bool(re.fullmatch(r"0{7,40}", absent))
+                and len(blob) >= 7 and empty.startswith(blob))
     if metadata.startswith("old mode "):
         modes = re.match(r"old mode (100644|100755)\nnew mode (100644|100755)\n", metadata)
         if not modes or modes[1] == modes[2]:
@@ -320,7 +346,7 @@ def verify(answer, lines):
         plain(finding["fix"])
         require((finding["path"], finding["side"], finding["line"]) in lines,
                 "Finding outside changed lines")
-        identity = issue_key(finding)
+        identity = location(finding, issue_key(finding))
         require(identity not in identities, "Duplicate finding in one response")
         identities.add(identity)
         blocking |= finding["impact"] == "Blocking"
@@ -336,7 +362,7 @@ def plain(text):
 
 
 def prefix(key, model):
-    return f"<!-- four-model-review:v3 {key} {model} "
+    return f"<!-- four-model-review:v4 {key} {model} "
 
 
 def signing_key():
@@ -345,65 +371,93 @@ def signing_key():
     return secret.encode()
 
 
-def receipt(key, model, verdict, body, comments, discussions):
+def receipt(key, model, verdict, body, comments, discussions, *, historical=False):
     # The bot login is shared by other workflows. Authenticate the comparison,
     # the model and all supporting comments, including replies on shared issues.
-    inline = sorted((c["path"], c["side"], c["line"], c["body"]) for c in comments)
+    field = "original_line" if historical else "line"
+    inline = sorted((c["path"], c["side"], c[field], c["body"]) for c in comments)
     shared = []
     for root, note in re.findall(r"^<!-- shared:(\d+):(\d+) -->$", body, re.MULTILINE):
         first, row = discussions.get(int(root)), discussions.get(int(note))
         require(first and row and first["user"]["login"] == row["user"]["login"] == BOT
                 and (root == note or row.get("in_reply_to_id") == int(root)), "Missing shared discussion")
-        shared.append([first["path"], first["side"], first["line"], first["body"], row["body"]])
+        shared.append([first["path"], first["side"], first["original_line"], first["body"], row["body"]])
     fields = [os.environ["GITHUB_REPOSITORY"], key, model, verdict, body, inline, shared]
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
+
+
+def verified_verdict(review, key, model, comments, *, historical=False):
+    first, _, body = review["body"].partition("\n\n")
+    marker = first.removeprefix(prefix(key, model))
+    match = re.fullmatch(r"(PASS|FAIL|BLOCKED) ([a-f0-9]{64}) -->", marker)
+    require(match, "Ambiguous review history")
+    inline = [row for row in comments.values() if row["user"]["login"] == BOT
+              and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
+    expected = receipt(key, model, match[1], body, inline, comments, historical=historical)
+    require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
+    return match[1]
+
+
+def bot_reviews(path):
+    for review in pages(path + "/reviews"):
+        if (review["user"]["login"] == BOT and review["state"] == "COMMENTED" and review["body"]):
+            yield review
 
 
 def previous(path, key, head):
     found = {}
     comments = None
-    for review in pages(path + "/reviews"):
-        if (review["user"]["login"] != BOT or review["commit_id"] != head
-                or review["state"] != "COMMENTED" or not review["body"]):
+    for review in bot_reviews(path):
+        if review["commit_id"] != head:
             continue
-        first, _, body = review["body"].partition("\n\n")
         for model in MODELS:
-            if not first.startswith(prefix(key, model)):
+            if not review["body"].startswith(prefix(key, model)):
                 continue
-            marker = first.removeprefix(prefix(key, model))
-            match = re.fullmatch(r"(PASS|FAIL|BLOCKED) ([a-f0-9]{64}) -->", marker)
-            require(match and model not in found, "Ambiguous review history")
+            require(model not in found, "Ambiguous review history")
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
-            inline = [row for row in comments.values() if row["user"]["login"] == BOT
-                      and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
-            expected = receipt(key, model, match[1], body, inline, comments)
-            require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
-            found[model] = match[1]
+            found[model] = verified_verdict(review, key, model, comments)
     return found
 
 
 def issue_key(finding):
-    # Match the same issue on an unchanged file across runs without trusting model URLs.
-    normalized = [finding["path"], finding["side"], finding["line"],
-                  " ".join(finding["issue"].lower().split())]
-    return hashlib.sha256(json.dumps(normalized).encode()).hexdigest()
+    issue = " ".join(finding["issue"].lower().split())
+    return hashlib.sha256(issue.encode()).hexdigest()
+
+
+def location(row, identity):
+    return row["path"], row["side"], row["line"], identity
 
 
 def threads(path):
+    # Authenticate original locations, then match the coordinates GitHub
+    # currently displays. Earlier pushes can have moved a line.
+    comments = {c["id"]: c for c in pages(path + "/comments")}
+    if not comments:
+        return {}
+    trusted = set()
+    for review in bot_reviews(path):
+        marker = re.match(r"<!-- four-model-review:v4 ([a-f0-9]{64}) (\S+) ", review["body"])
+        if marker and marker[2] in MODELS:
+            try:
+                verified_verdict(review, marker[1], marker[2], comments, historical=True)
+                trusted.add(review["id"])
+            except (Blocked, *REQUEST_ERRORS):
+                continue
     known = {}
-    for row in pages(path + "/comments"):
-        if row["user"]["login"] != BOT:
+    for row in comments.values():
+        if row["user"]["login"] != BOT or row.get("in_reply_to_id") or not row.get("line"):
             continue
         marker = re.search(r"<!-- finding:([a-f0-9]{64}) -->$", row["body"])
-        if not marker:
-            continue
-        identity = marker[1]
-        if row.get("in_reply_to_id"):
-            if identity in known and known[identity][0]["id"] == row["in_reply_to_id"]:
-                known[identity][1][row["body"]] = row
-        elif row.get("line"):
-            known[identity] = (row, {row["body"]: row})
+        if marker:
+            key = location(row, marker[1])
+            valid = row["pull_request_review_id"] in trusted and key not in known
+            known[key] = (row, {row["body"]: row}) if valid else None
+    by_root = {thread[0]["id"]: thread[1] for thread in known.values() if thread}
+    for row in comments.values():
+        root = row.get("in_reply_to_id")
+        if row["user"]["login"] == BOT and root in by_root:
+            by_root[root][row["body"]] = row
     return known
 
 
@@ -419,14 +473,14 @@ def publish(pr, sdk, key, model, version, answer, known):
     comments = {}
     discussions = {}
     for finding in answer["findings"]:
-        identity = issue_key(finding)
+        digest = issue_key(finding)
+        identity = location(finding, digest)
         note = (f"**[{finding['priority']}] {finding['impact']}** "
-                f"{plain(finding['issue'])} {plain(finding['fix'])}\n\n<!-- finding:{identity} -->")
+                f"{plain(finding['issue'])} {plain(finding['fix'])}\n\n<!-- finding:{digest} -->")
         if identity in known:
+            require(known[identity], "Unverified previous discussion")
             first, notes = known[identity]
             root = int(first["id"])
-            require(all(first[k] == finding[k] for k in ("path", "line", "side")),
-                    "Shared discussion moved. Review manually.")
             if note not in notes:
                 check_current(pr, sdk)
                 reply = github(f"{path}/comments/{root}/replies", {"body": note})
@@ -494,9 +548,19 @@ def run(number):
             except REQUEST_ERRORS as error:
                 print(f"{model} unavailable: {type(error).__name__}")
         known = threads(path) if any(a["findings"] for _, a in ready.values()) else {}
+        failed = False
         for model, (version, answer) in ready.items():
-            publish(pr, sdk, key, model, version, answer, known)
+            try:
+                publish(pr, sdk, key, model, version, answer, known)
+            except (Blocked, *REQUEST_ERRORS) as error:
+                # A POST may already have succeeded. Never repeat an ambiguous
+                # write. Reconcile before continuing with unrelated verdicts.
+                check_current(pr, sdk)
+                failed = True
+                print(f"{model} publication unverified: {type(error).__name__}")
+                known = threads(path)
         done = previous(path, key, pr["head"]["sha"])
+        require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     check_current(pr, sdk)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")

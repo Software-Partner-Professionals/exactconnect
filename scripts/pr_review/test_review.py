@@ -53,6 +53,7 @@ class ReviewTests(unittest.TestCase):
 
     def api(self, host, path, token, body=None, headers=None):
         if host == "api.github.com":
+            self.assertEqual(token, "git-secret")
             return self.github(path, body)
         if host == "api.openai.com":
             model, packet = body["model"], body["input"]
@@ -88,7 +89,8 @@ class ReviewTests(unittest.TestCase):
         if route.endswith("/commits/main"):
             return {"sha": "c" * 40}
         if "/contents/" in path:
-            return {"content": base64.b64encode(path.encode()).decode()}
+            return {"encoding": "base64", "size": len(path.encode()),
+                    "content": base64.b64encode(path.encode()).decode()}
         if route.endswith("/pulls"):
             return [copy.deepcopy(self.pr), dict(pull(8), draft=True)]
         if route.endswith("/pulls/7"):
@@ -110,6 +112,7 @@ class ReviewTests(unittest.TestCase):
             self.reviews.append(row)
             for comment in body["comments"]:
                 self.comments.append(dict(comment, id=len(self.comments) + 1, user=row["user"],
+                                          original_line=comment["line"],
                                           pull_request_review_id=row["id"], commit_id=row["commit_id"]))
             return row
         if "/reviews/" in route:
@@ -248,6 +251,72 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         self.assertEqual(len(self.calls), 4)
 
+    def test_incomplete_rules_block_before_requests(self):
+        for doc in ({"encoding": "none", "size": 1_100_000, "content": ""},
+                    {"encoding": "base64", "size": 0, "content": ""},
+                    {"encoding": "base64", "size": 5, "content": "YQ=="},
+                    {"encoding": "base64", "size": 1, "content": "IA=="}):
+            with self.subTest(doc=doc), patch.object(r, "github", return_value=doc), self.assertRaises(r.Blocked):
+                r.source_rules("a" * 40, None)
+        self.assertFalse(self.calls)
+
+    def test_moved_finding_reuses_verified_root(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        self.pr["head"]["sha"] = "d" * 40
+        self.comments[0]["line"] = 3
+        self.answers["gpt-6.3-astra"]["findings"][0]["line"] = 3
+        r.run(7)
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn("discussion_r1", self.reviews[4]["body"])
+        r.run(7)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_prior_edited_root_cannot_be_signed_again(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        self.comments[0]["body"] = "edited " + self.comments[0]["body"]
+        self.pr["head"]["sha"] = "d" * 40
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(any("discussion_r1" in row["body"] for row in self.reviews))
+        self.assertEqual(len(self.comments), 1)
+
+    def test_empty_addition_and_deletion(self):
+        self.pr.update(additions=0, deletions=0)
+        for status, header in (("added", "new file mode 100644\nindex 0000000..e69de29\n"),
+                               ("removed", "deleted file mode 100644\nindex e69de29..0000000\n")):
+            with patch.dict(FILE, additions=0, deletions=0, changes=0, patch=None, status=status,
+                            sha="e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"):
+                self.diff = "diff --git a/doc.md b/doc.md\n" + header
+                self.assertFalse(r.comparison(self.pr, None)[1])
+                self.diff = self.diff.replace("e69de29", "1234567")
+                with self.assertRaises(r.Blocked):
+                    r.comparison(self.pr, None)
+
+    def test_large_backfill_rotates_past_failures(self):
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        candidates = [pull(n) for n in range(1, 258)]
+        seen = set()
+        with (patch.object(r, "pages", return_value=candidates),
+              patch.object(r, "previous", return_value=dict.fromkeys(r.MODELS, "FAIL"))):
+            for slot in range(5):
+                with patch("time.time", return_value=slot * 6 * 3600):
+                    numbers = r.select({})
+                self.assertLessEqual(len(numbers), 256)
+                seen.update(numbers)
+        self.assertEqual(seen, set(range(1, 258)))
+
+    def test_publication_stops_if_head_moves_after_error(self):
+        def changed(path, body=None):
+            if body is not None:
+                self.pr["head"]["sha"] = "e" * 40
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=changed), self.assertRaisesRegex(r.Blocked, "changed"):
+            r.run(7)
+        self.assertFalse(self.reviews)
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])
@@ -357,11 +426,12 @@ class ReviewTests(unittest.TestCase):
             if body is not None:
                 raise TimeoutError
             return result
-        with patch.object(r, "github", side_effect=timeout), self.assertRaises(TimeoutError):
+        with patch.object(r, "github", side_effect=timeout), self.assertRaises(r.Blocked):
             r.run(7)
-        self.assertEqual(len(self.reviews), 1)
+        self.assertEqual(len(self.reviews), 4)
         r.run(7)
         self.assertEqual(len(self.reviews), 4)
+        self.assertEqual(len(self.calls), 4)
 
     def test_copied_receipts_and_empty_replies_do_not_count(self):
         r.run(7)
@@ -382,7 +452,8 @@ class ReviewTests(unittest.TestCase):
             with (self.subTest(attempt=attempt), patch.object(r, "github", side_effect=wrong_line),
                   self.assertRaisesRegex(r.Blocked, "discussion")):
                 r.run(7)
-        self.assertEqual(len(self.reviews), 1)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertEqual(len(self.calls), 4)
 
     def test_provider_identity_and_finish_reason(self):
         for model in r.MODELS:

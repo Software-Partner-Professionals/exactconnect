@@ -40,8 +40,10 @@ another commit, verify the new comparison and repeat the trigger without edits.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
-scan read the current target branch tip. A scan skips only comparisons with four
-verified passes. It reuses recorded verdicts and requests only missing reviews.
+scan read the current target branch tip. Bulk runs rotate through groups of up to
+64 eligible PRs every six hours, ordered by PR number. Within each group a scan
+skips comparisons with four verified passes. It reuses recorded verdicts and
+requests only missing reviews. Individual PR events bypass the batch limit.
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing
@@ -51,7 +53,8 @@ The workflow uses [pull_request_target](https://docs.github.com/en/actions/refer
 with write permission for PR comments. Only the pinned review script runs. It
 matches GitHub’s file patches and line counts to the Git diff for the live base
 and head commits, including file modes. It sends the diff, PR text and repository
-rules from the base to the providers. It never checks out the PR,
+rules from the base to the providers. Missing, empty or incomplete policy files
+stop the review. It never checks out the PR,
 interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
 provider costs. Removing it pauses review of subsequent pushes.
@@ -89,6 +92,9 @@ verdict, review text, inline comments and shared replies. A missing key blocks
 provider calls. After key rotation, manually verify older receipts and start
 a fresh comparison before relying on automation.
 A changed priority, impact or remedy for the same issue goes into a reply.
+The script checks the original signature before reusing a moved discussion.
+If a post fails, it checks the comparison again, continues independent reviews
+and reports the failure. Inspect existing posts before retrying.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
 [merge requirements](../ENGINEERING.md#merge-authority)
