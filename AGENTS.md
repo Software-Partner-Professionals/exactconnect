@@ -1,10 +1,10 @@
 # AGENTS.md
 
-ExactKit is designing reusable mobile integrations for Expo Exact. See the [product overview](README.md).
+ExactConnect is designing reusable mobile integrations for Expo Exact. See the [product overview](README.md).
 
 ## Start a task
 
-**For every ExactKit team task**, start on the team board. Search all cards, including drafts, by outcome and repository. Reuse the matching card or create a draft in **Todo** if none fits. Set **In Progress** when work starts. **External contributors** can use a public issue or PR and need no board access.
+**For every ExactConnect team task**, start on the team board. Search all cards, including drafts, by outcome and repository. Reuse the matching card or create a draft in **Todo** if none fits. Set **In Progress** when work starts. **External contributors** can use a public issue or PR and need no board access.
 
 Write in plain English. Give each card one useful result and a way to check it. Put five-minute fixes, tests and review feedback on the same checklist. Split work only when each part has a useful result of its own. Cut buzzwords, repeated background and activity logs.
 
@@ -41,4 +41,4 @@ Write in plain English. Give each card one useful result and a way to check it. 
 | Review a pull request | [Maintainer reviews and approval requirements](docs/ENGINEERING.md#layered-verification-and-independent-review), public acceptance criteria and applicable checks |
 | Audit or update documentation | [Documentation quality and review](docs/ENGINEERING.md#documentation-quality), [documentation gate](docs/ENGINEERING.md#documentation-gate) |
 | Work on the harness or Agent Evals | [Architecture enforcement](docs/ENGINEERING.md#architecture-enforcement), [MVP harness](docs/ENGINEERING.md#mvp-harness-implementation), [Agent Evaluations](docs/ENGINEERING.md#agent-evaluations), [measurement](docs/ENGINEERING.md#success-criteria-and-measurement) |
-| Prepare a release | [Release Ready](docs/ENGINEERING.md#level-3--release-ready), [verification](docs/ENGINEERING.md#verification-standard), [security](docs/ARCHITECTURE.md#12-security-and-privacy), [distribution and versioning](docs/ARCHITECTURE.md#13-distribution-versioning-and-maintenance), [release gates](docs/ENGINEERING.md#release-gates), [P0 Discovery Checklist](docs/BACKLOG.md#exactkit--discovery-checklist-p0) |
+| Prepare a release | [Release Ready](docs/ENGINEERING.md#level-3--release-ready), [verification](docs/ENGINEERING.md#verification-standard), [security](docs/ARCHITECTURE.md#12-security-and-privacy), [distribution and versioning](docs/ARCHITECTURE.md#13-distribution-versioning-and-maintenance), [release gates](docs/ENGINEERING.md#release-gates), [P0 Discovery Checklist](docs/BACKLOG.md#exactconnect--discovery-checklist-p0) |
