@@ -81,7 +81,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- Individual model reviews and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned schemas and bind them to the tested revision.
+- Individual model reviews and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
@@ -154,7 +154,7 @@ Use Semantic Versioning for public releases. Breaking public contract changes re
 
 ### Implementing a capability
 
-1. Select one observable outcome from the applicable contract. For module-specific behavior, define or update the local contract before implementation and check it against shared public guarantees. For new or changed public behavior, verify [public access to the contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
+1. Select one observable outcome from the applicable contract. For new or changed public behavior, verify [public access to the contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
 2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
 3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission and check that an otherwise valid operation fails as specified. Grant permission and verify that the retry succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
 4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.
@@ -308,7 +308,7 @@ An untested configuration must be identified as unverified.
 
 ### Verified releases
 
-The [release gates](#release-gates) bind verification to the exact source revision and release artifact. Link each published capability claim for that version to the public result and the test or reproducible procedure for the tested revision. Release notes without capability claims may also link to those records.
+Apply the [release gates](#release-gates) to the exact source revision and release artifact. Follow the [evidence requirements](#verification-evidence) for each published capability claim for that version. Links to those records are optional in release notes that make no capability claims.
 
 Relevant verification should be repeated when changes to the module, framework, operating system, vendor SDK or firmware may invalidate previous results.
 
