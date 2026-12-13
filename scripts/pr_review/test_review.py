@@ -38,6 +38,8 @@ class ReviewTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.pr = pull()
         self.base_tip = None
+        self.files = [FILE]
+        self.snapshot = [FILE]
         self.diff = ("diff --git a/doc.md b/doc.md\nindex 1234567..2345678\n"
                      "--- a/doc.md\n+++ b/doc.md\n" + FILE["patch"] + "\n")
         self.reviews, self.comments, self.calls = [], [], []
@@ -85,6 +87,8 @@ class ReviewTests(unittest.TestCase):
         if "/compare/" in route:
             base = self.base_tip or self.pr["base"]["sha"]
             self.assertTrue(route.endswith(f"/compare/{base}...{self.pr['head']['sha']}"))
+            if "per_page=" in path:
+                return {"files": self.files}
             return self.diff
         if route.endswith("/commits/main"):
             return {"sha": "c" * 40}
@@ -96,7 +100,7 @@ class ReviewTests(unittest.TestCase):
         if route.endswith("/pulls/7"):
             return copy.deepcopy(self.pr)
         if route.endswith("/files"):
-            return [FILE]
+            return self.snapshot
         if route.endswith("/replies"):
             root = int(route.split("/")[-2])
             row = dict(body, id=len(self.comments) + 1, user={"login": r.BOT}, in_reply_to_id=root)
@@ -424,7 +428,7 @@ class ReviewTests(unittest.TestCase):
             r.verify(dict(FAIL, findings=[finding]), {}, {"other.md"})
 
     def test_shared_remedy_keeps_both_explanations(self):
-        other = dict(FINDING, issue="The reference precedes its declaration.", fix="  define C First. ")
+        other = dict(FINDING, issue="The reference precedes its declaration.", fix="  Define  c first. ")
         separate = dict(FINDING, issue="Missing example.", fix="Add an example.")
         self.answers["gpt-6.3-astra"] = FAIL
         self.answers["gpt-6.2-astra"] = dict(FAIL, findings=[other, separate])
@@ -440,6 +444,77 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertEqual(self.comments[-1]["in_reply_to_id"], self.comments[0]["id"])
+
+    def test_comparison_ignores_stale_snapshot_inventory(self):
+        self.pr.update(changed_files=2, additions=3, deletions=1)
+        self.base_tip = "f" * 40
+        self.snapshot.append(dict(FILE, filename="absorbed.md", additions=1, deletions=0))
+        r.run(7)
+        packet = json.loads(self.calls[0][1])
+        self.assertEqual(packet["base"], self.base_tip)
+        self.assertNotIn("absorbed.md", packet["diff"])
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_compare_file_limit_requires_manual_review(self):
+        self.files = [dict(FILE, filename=f"{i}.md") for i in range(300)]
+        with self.assertRaisesRegex(r.Blocked, "GitHub file limit"):
+            r.run(7)
+        self.assertFalse(self.calls)
+
+    def test_missing_trailing_context(self):
+        for suffix in ("", "\n@@ -4 +5 @@\n more"):
+            truncated = FILE["patch"].replace("-1,2 +1,3", "-1,3 +1,4") + suffix
+            with self.assertRaises(r.Blocked):
+                r.changed_lines(dict(FILE, patch=truncated))
+
+    def test_invisible_evidence_cannot_pass(self):
+        for value in ("\u200b", "\ufeff", "&nbsp;", "***", "\u3164"):
+            with self.subTest(value=value), self.assertRaises(r.Blocked):
+                r.verify(dict(PASS, evidence=value), {})
+
+    def test_case_sensitive_remedies_remain_separate(self):
+        lower = dict(FINDING, issue="port unset.", fix="Initialize port.")
+        upper = dict(FINDING, issue="PORT unset.", fix="Initialize PORT.")
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[lower, upper])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
+        self.assertFalse(any("in_reply_to_id" in row for row in self.comments))
+
+    def test_partial_retry_during_comment_outage(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        with patch.dict(os.environ, VERTEX_ACCESS_TOKEN=""), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+
+        def unavailable(path, body=None):
+            if path.startswith("pulls/7/comments?"):
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=unavailable), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.comments), 1)
+
+    def test_reply_survives_interrupted_review_with_changed_remedy(self):
+        other = dict(FINDING, issue="Another explanation.", impact="Suggestion")
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = dict(PASS, findings=[other])
+
+        def interrupt(path, body=None):
+            if body and path.endswith("/reviews") and "gpt-6.2-astra" in body["body"]:
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=interrupt), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
+        other["fix"] = "Updated remedy."
+        r.run(7)
+        self.assertEqual(len(self.comments), 3)
+        self.assertEqual(self.comments[2]["in_reply_to_id"], self.comments[0]["id"])
+        self.assertEqual(len(self.calls), 5)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
@@ -518,7 +593,7 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(r.Blocked):
                 r.changed_lines(file)
         self.assertEqual(r.changed_lines(FILE)["doc.md", "LEFT", 2], "b")
-        self.pr["changed_files"] = 2
+        self.files.append(dict(FILE, filename="incomplete.md"))
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertFalse(self.calls)

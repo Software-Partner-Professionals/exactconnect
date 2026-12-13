@@ -58,8 +58,9 @@ the base, head, pinned dependency or PR text starts a new round.
 
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
 with write permission for PR comments. Only the pinned review script runs. It
-matches GitHub’s file patches and line counts to the Git diff for the live base
-and head commits, including file modes. It sends the diff, PR text and repository
+reads the file list, patches and raw diff from the same comparison of the live
+base and head commits. It checks hunk lengths, line totals and patch content
+and includes file modes. It sends the diff, PR text and repository
 rules from the base to the providers. Missing, empty or incomplete policy files
 stop the review. It never checks out the PR,
 interpolates its content in shell commands or lets a reviewer call tools.
@@ -92,8 +93,9 @@ pin the reviewed script commit in both checkout steps. Update reusable workflow
 callers to the reviewed workflow commit.
 
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
-A manual review is required for binary or incomplete patches, packets larger
-than 240,000 bytes, unsupported Git paths, file-level findings or missing context.
+A manual review is required for comparisons with 300 or more files, binary or
+incomplete patches, packets larger than 240,000 bytes, unsupported Git paths,
+file-level findings or missing context.
 File findings appear in the signed review under **Manual review** with a FAIL
 or BLOCKED verdict. Maintainers verify them and open or reuse a file discussion.
 Retries verify an HMAC-SHA256 signature over the repository, comparison, model,
@@ -103,10 +105,13 @@ a fresh comparison. A recurring finding can still match an old discussion whose
 signature no longer verifies. Complete that review and reconcile the existing
 thread manually. A fresh comparison alone cannot authenticate that thread.
 At the same location, matching issue text or a matching remedy reuses the thread.
-Different assessments appear as replies linked from their respective reviews.
+Matching preserves case and normalizes whitespace. Each shared reply has its
+own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews
-and reports the failure. Inspect existing posts before retrying.
+and reports the failure. If discussions are unavailable, a retry reserves
+unverified slots, requests missing reviews and fails until it can verify all
+four passes. Inspect existing posts before retrying.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
 [merge requirements](../ENGINEERING.md#merge-authority)

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import html
 import http.client
 import json
 import os
@@ -202,11 +203,16 @@ def changed_lines(file, metadata=""):
     if not patch and metadata_only(file, metadata):
         return lines
     require(patch, "No reviewable text patch for a changed file")
-    left = right = None
+    left = right = 0
+    end = None
     for row in patch.split("\n"):
-        hunk = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", row)
+        hunk = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", row)
         if hunk:
-            left, right = map(int, hunk.groups())
+            require(end is None or end == (left, right), "Incomplete diff hunk")
+            left, right = int(hunk[1]), int(hunk[3])
+            end = (left + int(hunk[2] or 1), right + int(hunk[4] or 1))
+        elif end is None:
+            raise Blocked("Missing hunk header")
         elif row.startswith("+"):
             lines[file["filename"], "RIGHT", right] = row[1:]
             right += 1
@@ -218,6 +224,7 @@ def changed_lines(file, metadata=""):
             right += 1
         elif row != r"\ No newline at end of file":
             raise Blocked("Invalid diff hunk")
+    require(end == (left, right), "Incomplete diff hunk")
     for side, field in (("RIGHT", "additions"), ("LEFT", "deletions")):
         require(sum(key[1] == side for key in lines) == file[field], "Incomplete GitHub patch")
     return lines
@@ -226,13 +233,14 @@ def changed_lines(file, metadata=""):
 def comparison(pr, sdk):
     description = re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL)
     require(description.strip(), "Add public acceptance criteria to the PR description")
-    files = list(pages(f"pulls/{pr['number']}/files"))
-    require(len(files) == pr["changed_files"] > 0, "Empty or incomplete file list")
     base, head = revisions(pr)
-    # The files API omits mode changes. Match its patches to an immutable Git diff
-    # so a stale file list or a truncated comparison cannot enter the packet.
+    # A PR snapshot can still describe a previous merge base. Take both the
+    # file inventory and raw diff from the same immutable comparison.
+    path = f"compare/{base}...{head}"
+    files = github(path + "?per_page=1")["files"]
+    require(0 < len(files) < 300, "Empty comparison or GitHub file limit. Review manually.")
     repo = os.environ["GITHUB_REPOSITORY"]
-    diff = api("api.github.com", f"/repos/{repo}/compare/{base}...{head}", os.environ["GH_TOKEN"],
+    diff = api("api.github.com", f"/repos/{repo}/{path}", os.environ["GH_TOKEN"],
                headers={"Accept": "application/vnd.github.diff"})
     chunks = re.split(r"(?m)^diff --git ", diff)
     require(not chunks[0] and len(chunks) == len(files) + 1, "Incomplete comparison")
@@ -246,7 +254,7 @@ def comparison(pr, sdk):
         patch = rest[hunk.start():].removesuffix("\n") if hunk else ""
         require(patch == (file.get("patch") or ""), "Mismatched GitHub patch")
         lines.update(changed_lines(file, rest))
-    require(len(lines) == pr["additions"] + pr["deletions"], "Incomplete PR diff")
+    require(len(lines) == sum(f["additions"] + f["deletions"] for f in files), "Incomplete PR diff")
     fields = {
         "repository": os.environ["GITHUB_REPOSITORY"], "number": pr["number"],
         "base": base, "head": head, "sdk": sdk, "rules": source_rules(base, sdk),
@@ -364,6 +372,9 @@ def validate(value, schema=SCHEMA):
 
 def verify(answer, lines, files=()):
     validate(answer)
+    evidence = html.unescape(answer["evidence"])
+    require(any(c.isalnum() and c not in "\u115f\u1160\u3164\uffa0" for c in evidence),
+            "No visible supporting evidence")
     plain(answer["evidence"])
     blocking = False
     identities = set()
@@ -459,17 +470,30 @@ def previous(path, key, head):
                     found[model] = verified_verdict(review, key, model, {})
                     continue
                 except Blocked:
-                    comments = {c["id"]: c for c in pages(path + "/comments")}
+                    try:
+                        comments = {c["id"]: c for c in pages(path + "/comments")}
+                    except (Blocked, *REQUEST_ERRORS):
+                        # Reserve this existing slot without counting it as a pass
+                        # or preventing missing providers from returning results.
+                        found[model] = "UNVERIFIED"
+                        continue
             found[model] = verified_verdict(review, key, model, comments)
     return found
 
 
 def finding_keys(row, digests=None):
     if digests is None:
-        digests = [hashlib.sha256(" ".join(row[k].casefold().split()).encode()).hexdigest()
+        digests = [hashlib.sha256(" ".join(row[k].split()).encode()).hexdigest()
                    for k in ("issue", "fix")]
     return tuple((row["path"], row["side"], row["line"], kind, digest)
                  for kind, digest in zip(("issue", "fix"), digests))
+
+
+def signed_reply(path, root, note):
+    # The reply can outlive a failed review POST. Authenticate it separately.
+    fields = ["reply", os.environ["GITHUB_REPOSITORY"], path, root, note]
+    tag = hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
+    return f"<!-- reply:{tag} -->\n\n{note}"
 
 
 def threads(path):
@@ -479,15 +503,12 @@ def threads(path):
     if not comments:
         return {}
     trusted = set()
-    trusted_replies = set()
     for review in bot_reviews(path):
         marker = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", review["body"])
         if marker and marker[2] in MODELS:
             try:
                 verified_verdict(review, marker[1], marker[2], comments, historical=True)
                 trusted.add(review["id"])
-                trusted_replies.update(int(i) for i in re.findall(
-                    r"^<!-- shared:\d+:(\d+) -->$", review["body"], re.MULTILINE))
             except (Blocked, *REQUEST_ERRORS):
                 continue
     known = {}
@@ -505,11 +526,14 @@ def threads(path):
         root = row.get("in_reply_to_id")
         if by_bot(row) and root in by_root:
             thread = by_root[root]
-            thread[1][row["body"]] = row
             marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", row["body"])
-            if marker and row["id"] in trusted_replies:
+            if marker:
+                note = row["body"].partition("\n\n")[2]
+                valid = signed_reply(path, root, note) == row["body"]
+                if valid:
+                    thread[1][note] = row
                 for key in finding_keys(thread[0], marker.groups()):
-                    known[key] = thread if known.get(key, thread) is thread else None
+                    known[key] = thread if valid and known.get(key, thread) is thread else None
     return known
 
 
@@ -539,8 +563,9 @@ def publish(pr, sdk, key, model, version, answer, known):
             root = int(first["id"])
             if note not in notes:
                 check_current(pr, sdk)
-                reply = github(f"{path}/comments/{root}/replies", {"body": note})
-                require(by_bot(reply) and reply["body"] == note
+                signed = signed_reply(path, root, note)
+                reply = github(f"{path}/comments/{root}/replies", {"body": signed})
+                require(by_bot(reply) and reply["body"] == signed
                         and reply["in_reply_to_id"] == root, "Could not verify follow-up")
                 notes[note] = reply
             note_id = int(notes[note]["id"])
