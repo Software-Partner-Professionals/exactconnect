@@ -14,7 +14,7 @@ import review as r
 
 def pull(number=7):
     return {"number": number, "state": "open", "draft": False, "labels": [],
-            "base": {"sha": "a" * 40, "repo": {"id": 13}},
+            "base": {"sha": "a" * 40, "ref": "main", "repo": {"id": 13}},
             "head": {"sha": "b" * 40, "repo": {"id": 13}},
             "title": "Title", "body": "Describe acceptance checks", "changed_files": 1,
             "additions": 2, "deletions": 1}
@@ -36,6 +36,9 @@ class ReviewTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.pr = pull()
+        self.base_tip = None
+        self.diff = ("diff --git a/doc.md b/doc.md\nindex 1234567..2345678\n"
+                     "--- a/doc.md\n+++ b/doc.md\n" + FILE["patch"] + "\n")
         self.reviews, self.comments, self.calls = [], [], []
         self.failure = None
         self.answers = {}
@@ -57,6 +60,9 @@ class ReviewTests(unittest.TestCase):
             assert host == "aiplatform.googleapis.com" and token == "vertex-test"
             assert path.startswith("/v1/projects/test-project/locations/global/publishers/google/models/")
             assert headers == {"x-goog-user-project": "test-project"}
+            self.assertEqual(body["generationConfig"]["responseFormat"], [
+                {"text": {"mimeType": "APPLICATION_JSON", "schema": r.SCHEMA}}
+            ])
             model = path.split("/")[-1].split(":")[0]
             packet = body["contents"][0]["parts"][0]["text"]
         self.calls.append((model, packet))
@@ -72,16 +78,27 @@ class ReviewTests(unittest.TestCase):
 
     def github(self, path, body):
         route = path.split("?")[0]
+        if "/git/ref/heads/" in route:
+            return {"object": {"sha": self.base_tip or self.pr["base"]["sha"]}}
+        if "/compare/" in route:
+            base = self.base_tip or self.pr["base"]["sha"]
+            self.assertTrue(route.endswith(f"/compare/{base}...{self.pr['head']['sha']}"))
+            return self.diff
         if route.endswith("/commits/main"):
             return {"sha": "c" * 40}
         if "/contents/" in path:
-            return {"content": base64.b64encode(b"rules").decode()}
+            return {"content": base64.b64encode(path.encode()).decode()}
         if route.endswith("/pulls"):
             return [copy.deepcopy(self.pr), dict(pull(8), draft=True)]
         if route.endswith("/pulls/7"):
             return copy.deepcopy(self.pr)
         if route.endswith("/files"):
             return [FILE]
+        if route.endswith("/replies"):
+            root = int(route.split("/")[-2])
+            row = dict(body, id=len(self.comments) + 1, user={"login": r.BOT}, in_reply_to_id=root)
+            self.comments.append(row)
+            return row
         if route.endswith("/comments"):
             return self.comments
         if route.endswith("/reviews"):
@@ -92,11 +109,82 @@ class ReviewTests(unittest.TestCase):
             self.reviews.append(row)
             for comment in body["comments"]:
                 self.comments.append(dict(comment, id=len(self.comments) + 1, user=row["user"],
-                                          pull_request_review_id=row["id"]))
+                                          pull_request_review_id=row["id"], commit_id=row["commit_id"]))
             return row
         if "/reviews/" in route:
             return self.reviews[int(route.split("/")[-1]) - 1]
         raise AssertionError(path)
+
+    def test_live_base_drives_scan_rules_and_publication(self):
+        r.run(7)
+        os.environ["GITHUB_EVENT_NAME"] = "push"
+        self.assertEqual(r.select({}), [])
+        self.base_tip = "f" * 40
+        self.assertEqual(r.select({}), [7])
+        r.run(7)
+        self.assertEqual(len(self.calls), 8)
+        packet = json.loads(self.calls[-1][1])
+        self.assertEqual(packet["base"], self.base_tip)
+        self.assertIn("docs/ENGINEERING.md?ref=" + self.base_tip, packet["rules"])
+        self.assertEqual(self.pr["base"]["sha"], "a" * 40)
+        self.base_tip = "d" * 40
+        self.failure = lambda _: setattr(self, "base_tip", "e" * 40)
+        with self.assertRaisesRegex(r.Blocked, "changed"):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 8)
+
+    def test_scans_surface_failed_and_blocked_rounds_without_duplicates(self):
+        for result in (FAIL, dict(PASS, verdict="BLOCKED")):
+            self.pr["title"] = result["verdict"]
+            self.answers["gpt-6.3-astra"] = result
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            count = len(self.calls)
+            for event in ("push", "schedule"):
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.assertEqual(r.select({}), [7])
+                with self.assertRaises(r.Blocked):
+                    r.run(7)
+            self.assertEqual(len(self.calls), count)
+            self.assertEqual(len(self.reviews), count)
+
+    def test_receipt_rechecks_body_and_inline_discussions(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        original = self.comments.pop()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.comments.append(dict(original, body="edited"))
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.comments[0] = original
+        r.run(7)
+        self.reviews[1]["body"] += " edited"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_mode_change_is_in_the_review_packet(self):
+        self.diff = self.diff.replace("index ", "old mode 100644\nnew mode 100755\nindex ")
+        r.run(7)
+        self.assertIn("new mode 100755", self.calls[0][1])
+        self.diff = self.diff.replace("+d", "+e")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+
+    def test_shared_suggestion_preserves_escalation_and_remedy(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = dict(FAIL, findings=[dict(FINDING, fix="Remove c.")])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
+        self.assertEqual(self.comments[1]["in_reply_to_id"], self.comments[0]["id"])
+        self.assertIn("Blocking", self.comments[1]["body"])
+        self.assertIn("Remove c.", self.comments[1]["body"])
+        self.assertIn("Define c first.", self.comments[0]["body"])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
@@ -221,15 +309,18 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 6)
 
     def test_invalid_comment_location_blocks_publication_verification(self):
-        self.answers = {model: FAIL for model in r.MODELS}
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
 
         def wrong_line(path, body=None):
             row = self.github("/repos/owner/repo/" + path, body)
             if path.startswith("pulls/7/comments?") and row:
                 return [dict(row[0], line=1)]
             return row
-        with patch.object(r, "github", side_effect=wrong_line), self.assertRaisesRegex(r.Blocked, "discussion"):
-            r.run(7)
+        for attempt in ("initial", "retry"):
+            with (self.subTest(attempt=attempt), patch.object(r, "github", side_effect=wrong_line),
+                  self.assertRaisesRegex(r.Blocked, "discussion")):
+                r.run(7)
+        self.assertEqual(len(self.reviews), 1)
 
     def test_provider_identity_and_finish_reason(self):
         for model in r.MODELS:

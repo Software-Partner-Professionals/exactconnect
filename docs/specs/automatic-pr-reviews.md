@@ -40,15 +40,18 @@ another commit, verify the new comparison and repeat the trigger without edits.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
-scan find changes to the base and open PRs with missing results. To retry, choose
-**Actions → Four model reviews → Run workflow** on main and specify the PR number.
+scan read the current target branch tip. A scan skips only comparisons with four
+verified passes. It reuses recorded verdicts and requests only missing reviews.
+To retry, choose **Actions → Four model reviews → Run workflow** on main
+and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing
 the base, head, pinned dependency or PR text starts a new round.
 
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
 with write permission for PR comments. Only the pinned review script runs. It
-reads GitHub's file patches, checks their line counts and sends the comparison
-and applicable instructions to the providers. It never checks out the PR,
+matches GitHub’s file patches and line counts to the Git diff for the live base
+and head commits, including file modes. It sends the diff, PR text and repository
+rules from the base to the providers. It never checks out the PR,
 interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
 provider costs. Removing it pauses review of subsequent pushes.
@@ -72,8 +75,10 @@ callers to the reviewed workflow commit.
 
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
 A manual review is required for binary or incomplete patches, packets larger
-than 240,000 bytes, file-level findings or missing context. The script checks
-changed lines and links identical findings. Maintainers verify claims and
-reconcile differently worded duplicates or existing discussions. Check the
-individual reviews and all [merge requirements](../ENGINEERING.md#merge-authority)
+than 240,000 bytes, unsupported Git paths, file-level findings or missing context.
+Retries verify the saved review text and inline comments against a digest.
+A changed priority, impact or remedy for the same issue goes into a reply.
+Maintainers verify claims and reconcile differently worded duplicates or
+existing discussions. Check the individual reviews and all
+[merge requirements](../ENGINEERING.md#merge-authority)
 before merging. This workflow cannot approve or merge a PR.
