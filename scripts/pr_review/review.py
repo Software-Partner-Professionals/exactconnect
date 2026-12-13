@@ -10,7 +10,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SDK = "Software-Partner-Professionals/exactkit"
+SDK = "Software-Partner-Professionals/exactconnect"
 MODELS = {
     "gpt-6.3-astra": "Specification and Documentation",
     "gpt-6.2-astra": "Anti-Slop and Regressions",
