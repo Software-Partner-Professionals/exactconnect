@@ -32,7 +32,7 @@ Maintainers coordinate changes to shared rules and contracts.
 1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
 2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
 3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
-4. Before the first public push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
+4. This check applies to every public push, including single-repository changes, regardless of document ownership. Before the first push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
 5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits in a maintainer-only tracking task. Keep private references there. In public tasks, provide only public links and a self-contained summary of the outcome. Track checks separately and keep the task open until every affected repository is verified.
 
 ## Architecture enforcement
@@ -65,7 +65,7 @@ Protect quality policies, review routing, gate configuration and evaluation crit
 
 While Open Mobile has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
 
-Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. When a second maintainer starts work, remove the exception before the next merge. From then on, require a different maintainer to approve and merge the PR.
+Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. As soon as a second maintainer joins, remove the GitHub exception and restore the usual approval rules. Authors and agents must then leave their own PRs for someone else to merge.
 
 ### MVP harness implementation
 
