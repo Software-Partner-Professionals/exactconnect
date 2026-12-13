@@ -72,9 +72,29 @@ The platforms below are proposed targets.
 
 ### State contract
 
-On startup the app observes `restoring`, followed by `signedIn` or `signedOut`.
+On startup the app observes `restoring`. If the app restores a session, the next
+state is `signedIn`. Otherwise it is `signedOut`.
 
-A failed sign-in exposes an authentication error and leaves the user signed out.
+In this proposal, signing in changes the state to `signedIn` and signing out
+returns it to `signedOut`. A failed sign-in exposes an authentication error
+and leaves the user signed out.
+
+```mermaid
+stateDiagram-v2
+    accTitle: Proposed authentication states for startup, sign-in and sign-out
+    accDescr {
+        Startup ends in signedIn if a session is restored, otherwise
+        signedOut. A successful sign-in leads to signedIn. A failed
+        attempt reports an error and stays in signedOut. Signing out
+        returns to signedOut.
+    }
+    [*] --> restoring
+    restoring --> signedIn: Session restored
+    restoring --> signedOut: No session restored
+    signedOut --> signedIn: Sign-in succeeds
+    signedOut --> signedOut: Sign-in fails
+    signedIn --> signedOut: Sign out
+```
 
 If an existing session can no longer be restored or renewed because it has expired, the app receives a session-expired reason and can request sign-in again.
 

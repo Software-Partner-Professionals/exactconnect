@@ -31,6 +31,11 @@ Mark tasks complete only after implementation and verification. P1 delivery chan
 
 - [ ] **OM-021 — Establish evaluation baselines.** Define representative engineering and agent integration tasks, protected acceptance criteria, reproducible environments and metric definitions. Measure actual success, quality, cost, time and interventions before setting targets; extend measurement according to the accepted [success criteria](ENGINEERING.md#success-criteria-and-measurement).
 
+- [x] **OM-022 — Use Mermaid by default for documentation diagrams.**
+  Applied the [diagram guidance](ENGINEERING.md#diagrams) to the architecture
+  and authentication examples. Both rendered with Mermaid CLI 11.12.0.
+  Verified the SVG titles, descriptions and ARIA references.
+
 ## Post-MVP candidates
 
 | ID | Idea | Intended value |
