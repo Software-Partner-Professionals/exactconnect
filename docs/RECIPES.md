@@ -1,4 +1,4 @@
-# Open Mobile — Recipe Standard
+# ExactKit — Recipe Standard
 
 **[Headless-first](ARCHITECTURE.md#current-decisions) is an accepted requirement.** The rest of this standard is a working proposal.
 
@@ -198,7 +198,7 @@ An agent can copy the reference code, adapt it to the host app and rerun its tes
 
 Subject to the applicable license, the team owns its adapted application code.
 
-Open Mobile maintains the SDKs as libraries.
+ExactKit maintains the SDKs as libraries.
 
 SDK updates are delivered through versioned dependencies.
 
