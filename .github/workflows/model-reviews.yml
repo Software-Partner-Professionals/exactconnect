@@ -38,7 +38,8 @@ jobs:
   select:
     name: Select ready pull requests
     if: >-
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'schedule' ||
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
       (github.event_name != 'pull_request_target' ||
         (!github.event.pull_request.draft &&
         (github.event.action != 'labeled' || github.event.label.name == 'review-models')))
@@ -54,7 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: ae7abe70e7afa7371da060a7aa6b46065657dffd
+          ref: fb852bd4b6aaf2f74ae437329191bfd8934c14a9
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -90,7 +91,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: ae7abe70e7afa7371da060a7aa6b46065657dffd
+          ref: fb852bd4b6aaf2f74ae437329191bfd8934c14a9
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
