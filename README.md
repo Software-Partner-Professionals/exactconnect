@@ -4,7 +4,7 @@ Open Mobile is designing SDK modules for Expo Exact apps. The first modules will
 
 ## Project status
 
-**There is no SDK to install yet.** The [roadmap](docs/ROADMAP.md#current-checkpoint) covers technical discovery. Implementation and automated verification are still planned. Package names, installation steps and platform compatibility are unverified.
+**There is no SDK to install yet.** See the [roadmap](docs/ROADMAP.md#current-checkpoint) for the current stage and [next experiment](docs/ROADMAP.md#resume-here). SDK implementation and the automated verification system are still planned. Package names, installation steps and platform compatibility are unverified.
 
 The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. The [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) lists six further Firebase integrations as P1. Bluetooth Low Energy and other device integrations are deferred until after the MVP.
 
@@ -24,7 +24,7 @@ A recipe combines SDK capabilities into a feature with testable behavior. For ex
 ## Design principles
 
 - **Independent modules.** Each module should work on its own. Keep native code reusable across frameworks where practical. The developer controls the app, its data and the integration.
-- **Usable by people and agents.** A capability manifest describes operations, requirements and limitations in a machine-readable form. A portable skill guides an agent through setup, verification and recovery. [Agent experience](docs/ARCHITECTURE.md#5-agent-experience-ax) measures whether it can complete those steps unaided.
+- **Usable by people and agents.** Prioritize agent usability when designing a module while keeping it easy for developers to use. A capability manifest describes operations, requirements and limitations in a machine-readable form. A portable skill guides an agent through setup, verification and recovery. [Agent experience](docs/ARCHITECTURE.md#5-agent-experience-ax) measures whether it can complete those steps unaided.
 - **Evidence for each version.** Maintain tested examples and compatibility records as dependencies change. Hardware support requires physical device tests. Request permissions explicitly and protect user data by default.
 
 Open Mobile is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.

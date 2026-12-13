@@ -17,7 +17,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
 
-The initial harness should be minimal, useful and progressively improved. Specific build tools, CI workflows, graph tooling, evaluation implementations and automated checks will be selected during technical discovery and harness design. The accepted principles do not imply that these tools are already implemented.
+The initial harness should be minimal, useful and progressively improved. Use discovery findings to select build tools, CI workflows, graph tooling, evaluations and automated checks during harness design. The accepted principles do not imply that these tools are already implemented.
 
 Keep the repository usable without graph navigation tooling. Evaluate optional tools against the [navigation task in the backlog](BACKLOG.md#engineering-harness-follow-up).
 
@@ -25,15 +25,20 @@ Use portable `AGENTS.md` and `SKILL.md` instructions, Markdown, JSON and JSON Sc
 
 ## Shared standards across repositories
 
-For a given capability, keep approval boundaries, public contracts, observable behavior, test expectations and release criteria consistent across Open Mobile repositories. Repository access, review instructions for maintainers, license notices and local work history may differ.
+Maintain shared SDK guidance in this repository. [Architecture](ARCHITECTURE.md) records decisions and proposals. This guide defines engineering and verification rules. The [recipe standard](RECIPES.md), [integration index](AGENT_RESOURCES.md), [roadmap](ROADMAP.md) and [backlog](BACKLOG.md) each have one source. Other repositories link here and keep only their own instructions, safeguards, proposals and evidence. Separate copies can disagree about what to build next.
 
-Maintainers update shared SDK standards and public contracts in this repository first, then adapt the affected sections for other repositories. Keep company procedures and private audit records out of public changes.
+Keep the public checkout self-contained. External contributors can use a public issue or PR. Maintainers handle the following checks.
 
-1. Identify the affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria.
-2. For public behavior, verify [public access to the contract](#contract-driven-development) before implementation.
-3. Pin both revisions. Check the same proposed change against each repository’s approval rules, governing contract, observable behavior, test expectations, evidence requirements and release criteria. Resolve conflicts against the approved decision or versioned contract before implementation. Record both revisions, justified differences and the next action in the tracking task.
-4. This check applies to every public push, including single-repository changes, regardless of document ownership. Before the first push and each update, inspect the patch and message of every outgoing commit, the final diff, PR text, links and evidence. Check for private references, credentials, confidential plans and session data. Stop publication until the entire outgoing history and PR are clear, even if a later commit removed the material. Include public acceptance criteria and reproducible results on the PR.
-5. Update the rules or contracts in each affected repository. Link each PR and its reviewed base and head commits in a maintainer-only tracking task. Keep private references there. In public tasks, provide only public links and a self-contained summary of the outcome. Track checks separately and keep the task open until every affected repository is verified.
+1. Identify affected repositories and the approved decision or versioned contract. Follow the [specification lifecycle](#specification-lifecycle) for changes to accepted criteria. Verify [public access to the contract](#contract-driven-development) before implementing public behavior.
+2. Pin the source revision and the revision of each affected repository. Compare approval boundaries, contracts, observable behavior, tests, evidence and release criteria. Keep these guarantees consistent for each capability. Resolve conflicts against the approved decision or contract before implementation. Record revisions, justified differences and the next action in the tracking task.
+3. Change the shared rule once. Update affected implementations, tests, links or local safeguards where needed. Check consumers even when they need no edits. Access rules, license notices, maintainer procedures and local work history may differ.
+4. Review each PR on its own base and head. Link the PRs and both commit IDs in the maintainer-only task. Track checks separately and keep the task open until every affected repository is verified. Public tasks need a self-contained outcome and public links only.
+
+### Before every public push
+
+Check the first push and every update, including changes to just one repository. Inspect outgoing branch names, tags and annotations, author, committer and tagger metadata, each commit message and patch, the final diff, links, evidence and draft or existing PR text. Stop if any part of the outgoing history or PR contains private references, credentials, confidential plans, company procedures, private audits or session data. A later deletion does not clear earlier commits.
+
+Include public acceptance criteria and reproducible results when opening or updating the PR. For an authorized change without a PR, include them in the public commit message.
 
 ## Architecture enforcement
 
@@ -76,7 +81,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- Individual model reviews and threads for fixes tied to the reviewed commits. Validate all automated verification reports from the harness against versioned JSON schemas and bind them to the tested revision.
+- Individual model reviews and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
@@ -151,7 +156,7 @@ Use Semantic Versioning for public releases. Breaking public contract changes re
 
 1. Select one observable outcome from the applicable contract. For new or changed public behavior, verify [public access to the contract](#contract-driven-development). Identify the owning module, supported configurations and an existing reference implementation where available. Verify the framework and native SDK versions before relying on an API.
 2. Implement the smallest change that satisfies the outcome. Isolate platform details where practical and document any platform-specific behavior callers must handle. Reuse existing framework mechanisms before introducing shared infrastructure.
-3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission, grant it and verify that retrying an otherwise valid operation succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
+3. Verify the same observable guarantees on each supported platform. Cover success, failure and recovery, including cancellation and resource cleanup where applicable. For example, deny a required permission and check that an otherwise valid operation fails as specified. Grant permission and verify that the retry succeeds. For a bug fix, capture the failing behavior in a regression test where practical.
 4. Update the affected [capability metadata](ARCHITECTURE.md#capability-metadata), examples and [verification evidence](#verification-evidence) together. Identify untested configurations explicitly.
 
 For example, to verify session restoration, sign in, restart the app and confirm that the same account returns. Then sign out, restart again and confirm that the session stays cleared.
@@ -295,7 +300,7 @@ A verification record should identify, where applicable:
 - Supporting logs or artifacts.
 - Known limitations.
 
-Link each capability-level claim to versioned verification evidence. Limit the claim to the configuration and behavior tested. For public claims, link to the public result and the executed test or equivalent steps at the tested revision. Document the setup, prerequisites and test data. Verify from a public checkout that contributors can read the result and reproduce the check without privileged access. If any result, test, fixture or infrastructure is private, publish a sanitized result and verify an equivalent procedure with accessible dependencies. Withhold the claim if safe public reproduction is impossible.
+Link each capability-level claim to versioned verification evidence. Limit the claim to the module version, configuration and behavior the evidence supports. Explain why any reused evidence still applies. For public claims, link to the public result and the executed test or equivalent steps at the tested revision. Document the setup, prerequisites and test data. Verify from a public checkout that contributors can read the result and reproduce the check without privileged access. If any result, test, fixture or infrastructure is private, publish a sanitized result and verify an equivalent procedure with accessible dependencies. Withhold the claim if safe public reproduction is impossible.
 
 Distinguish implemented behavior, tested behavior, verified compatibility, untested assumptions and known limitations in verification and completion reports.
 
@@ -303,7 +308,7 @@ An untested configuration must be identified as unverified.
 
 ### Verified releases
 
-A release may reference its supporting verification evidence.
+Apply the [release gates](#release-gates) to the exact source revision and release artifact. Follow the [evidence requirements](#verification-evidence) for each published capability claim for that version. Links to those records are optional in release notes that make no capability claims.
 
 Relevant verification should be repeated when changes to the module, framework, operating system, vendor SDK or firmware may invalidate previous results.
 

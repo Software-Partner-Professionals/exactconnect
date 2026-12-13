@@ -714,7 +714,7 @@ See [BACKLOG.md](BACKLOG.md) for deferred capabilities and tooling.
 
 ### Foundation decisions complete
 
-All six foundation areas are accepted: MVP Scope, Licensing and Ownership, Engineering Governance, Specification-driven Development, Quality Governance, and Success Criteria. This closes the foundation decision phase, not technical discovery or implementation.
+All six foundation areas are accepted: MVP Scope, Licensing and Ownership, Engineering Governance, Specification-driven Development, Quality Governance, and Success Criteria.
 
 See the [roadmap and resume checkpoint](ROADMAP.md) for delivery stages, dependencies and next steps. Retain unresolved technical questions and approval boundaries.
 
@@ -756,6 +756,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | [Firebase-first MVP](#14-initial-reference-implementations-and-mvp-scope), with hardware deferred | Accepted |
 | Visual design integration is outside the MVP. | Deferred |
 | Public documentation excludes confidential business strategy. | Accepted |
+| [One source for shared SDK documentation](ENGINEERING.md#shared-standards-across-repositories) | Accepted |
 | [Reuse native implementations where practical](#framework-strategy) | Current direction |
 | [Physical evidence for hardware compatibility claims](ENGINEERING.md#verification-levels) | Current direction |
 | [Semantic Versioning for public releases](#versioning) | Accepted |
