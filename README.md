@@ -12,14 +12,14 @@ The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Clo
 
 | I want to… | Start with |
 | --- | --- |
-| Check whether an integration is available | [Resource index](docs/AGENT_RESOURCES.md#resource-index) |
+| Check whether an integration is available | [Agent Resources](docs/AGENT_RESOURCES.md) and [resource index](docs/AGENT_RESOURCES.md#resource-index) |
 | Understand what has been agreed | [Decisions](docs/ARCHITECTURE.md#current-decisions) and [working proposals](docs/ARCHITECTURE.md#working-proposals) |
 | Follow development | [Roadmap](docs/ROADMAP.md#resume-here) and [backlog](docs/BACKLOG.md) |
 | Contribute | [Repository instructions](AGENTS.md) and [verification requirements](docs/ENGINEERING.md#verification-standard) |
 
 ## Application Recipes
 
-A recipe combines SDK capabilities into a feature with testable behavior. For example, the proposed [authentication recipe](docs/RECIPES.md) describes what should happen when a password is wrong or a session expires. The app supplies the screens and controls. This separation is required. The detailed recipe format is a proposal.
+A recipe combines SDK capabilities into a feature with testable behavior. For example, the proposed [authentication recipe](docs/RECIPES.md) describes what should happen when a password is wrong or a session expires. The app supplies the screens and controls. This separation is required. The rest of the recipe standard is a proposal.
 
 ## Design principles
 
