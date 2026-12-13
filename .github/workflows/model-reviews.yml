@@ -19,6 +19,8 @@ on:
         type: boolean
         default: false
     secrets:
+      REVIEW_RECEIPT_KEY:
+        required: true
       OPENAI_API_KEY:
         required: true
       REVIEW_PROJECT:
@@ -41,6 +43,7 @@ jobs:
         (!github.event.pull_request.draft &&
         (github.event.action != 'labeled' || github.event.label.name == 'review-models')))
     runs-on: ubuntu-24.04
+    environment: {name: model-reviews, deployment: false}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -51,13 +54,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 125bb2fe32e8114aa44ffeca4bfdfc633298565a
+          ref: bece1bdb7876e4b220b6c95ded73428b3bc77859
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
         run: python3 -I scripts/pr_review/review.py select
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
 
   review:
     needs: select
@@ -73,6 +77,7 @@ jobs:
       group: model-reviews-${{ matrix.pr }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
+    environment: {name: model-reviews, deployment: false}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -83,7 +88,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 125bb2fe32e8114aa44ffeca4bfdfc633298565a
+          ref: bece1bdb7876e4b220b6c95ded73428b3bc77859
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
@@ -102,6 +107,7 @@ jobs:
         env:
           PR_NUMBER: ${{ matrix.pr }}
           GH_TOKEN: ${{ github.token }}
+          REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           VERTEX_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}
