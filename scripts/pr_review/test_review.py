@@ -1403,6 +1403,62 @@ class ReviewTests(unittest.TestCase):
         r.run(7)
         self.assertEqual(len(self.calls), 4)
 
+    def test_authorization_is_current_after_history_scan(self):
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        self.fork_events = [{"event": "labeled", "label": self.pr["labels"][0],
+                             "actor": {"login": "reviewer", "id": 11}}]
+        self.role = {"role_name": "admin", "user": {"id": 11}}
+        previous = r.previous
+
+        def revoke(*args):
+            result = previous(*args)
+            self.pr["labels"] = []
+            return result
+
+        with patch.object(r, "previous", revoke), self.assertRaisesRegex(r.Blocked, "changed"):
+            r.run(7)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.reviews)
+
+    def test_prefixed_id_assignments_are_screened(self):
+        value = "12345678-1234-" + "1234-1234-123456789abc"
+        original = self.diff
+        names = ("CODEX_THREAD_ID", "MY_APP_SESSION_ID", "OPENAI_RESPONSE_ID")
+        r.check_credentials(", ".join(names))
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.check_credentials(", ".join((*names, value)))
+        for label in names:
+            item = f"{label}={value}"
+            self.pr["body"] = "Example\n" + item
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            replacement = FILE["patch"].replace("+d", "+" + item)
+            self.files = [dict(FILE, patch=replacement)]
+            self.diff = original.replace(FILE["patch"], replacement)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            self.files, self.diff = [FILE], original
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.plain(item)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.plain(f"{label},{value}")
+        self.assertFalse(self.calls)
+
+    def test_thread_function_and_literal_id_in_source(self):
+        source = "def thread_" + "local_storage():"
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source))]
+        self.diff = self.diff.replace("+d", "+" + source)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        literal = "thread_" + "AbcDef1234567890"
+        self.diff = self.diff.replace(source, source + ' return "' + literal + '"')
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source + ' return "' + literal + '"'))]
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])

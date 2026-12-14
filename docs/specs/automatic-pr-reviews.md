@@ -120,6 +120,13 @@ pin the reviewed script commit in both checkout steps. Offline CI checks that
 the pins agree and point to the tested script. Update reusable workflow
 callers to the reviewed workflow commit.
 
+Keep the pinned script commit reachable after integration. A merge commit
+preserves its history. Before a squash or rebase, retain the original commit
+under a protected tag so deleting the PR branch cannot orphan the pin.
+After integration, clone the repository with full history and tags. Run
+the pin check from the [offline workflow](../../.github/workflows/test-model-reviews.yml)
+on the default branch and confirm both jobs resolve to the tested script.
+
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
 A manual review is required for comparisons with 300 or more files, binary or
 incomplete patches, packets larger than 240,000 bytes, unsupported Git paths,

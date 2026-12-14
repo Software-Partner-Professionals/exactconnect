@@ -63,15 +63,24 @@ def visible_markdown(text):
 
 
 def private_identifier(text, source):
-    if re.search(r"\b(?:resp_|chatcmpl-|sess_|thread_)[\w-]{12,}", text, re.IGNORECASE):
+    for token in re.finditer(r"\b(?:resp_|chatcmpl-|sess_|thread_)[\w-]{12,}", text, re.IGNORECASE):
+        # A snake_case function in a patch can share a provider prefix.
+        # Keep quoted values and prose in scope.
+        if (source and re.fullmatch(r"thread_[a-z]+(?:_[a-z]+)+", token[0])
+                and text.startswith("(", token.end())):
+            continue
         return True
-    label = r"""\b((?:response|session|thread)[\s_-]*id)["']?\s*([:=|,])\s*(["']?)([\w-]{12,})"""
+    # Match the end of environment variable names as well as standalone labels.
+    label = r"""(?:\b|(?<=_))((?:response|session|thread)[\s_-]*id)["']?\s*([:=|,])\s*(["']?)(?=([\w-]{12,}))"""
     for match in re.finditer(label, text, re.IGNORECASE):
+        # A list of names, such as a CSV header, has no value in this pair.
+        if match[2] == "," and re.fullmatch(r"(?:\w+_)?(?:SESSION|THREAD|RESPONSE)_ID", match[4]):
+            continue
         # Restrict code exceptions to assignments in the diff. Human
         # labels and annotations never establish a callable expression.
         if (source and match[1].isidentifier() and match[2] == "=" and not match[3]
                 and match[4].isidentifier() and not re.fullmatch(r"[a-fA-F0-9]+", match[4])
-                and re.match(r"\(|\.[^\W\d]", text[match.end():])):
+                and re.match(r"\(|\.[^\W\d]", text[match.end(4):])):
             continue
         return True
     return False
@@ -949,13 +958,14 @@ def run(number):
     sdk = sdk_revision()
     packet, lines, files = comparison(pr, sdk)
     key = round_key(pr, sdk)
-    check_current(pr, sdk)
     sessions = set()
     done = previous(path, key, pr["head"]["sha"], sessions)
     pending = [m for m in MODELS if m not in done]
     if pending:
         known = None
         failed = False
+        # History pagination can outlive a fork authorization or a ready PR.
+        check_current(pr, sdk)
         for model, result in completed_reviews(pending, packet):
             try:
                 if isinstance(result, Exception):
