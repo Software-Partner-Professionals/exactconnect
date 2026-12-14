@@ -97,6 +97,11 @@ class ReviewTests(unittest.TestCase):
 
     def github(self, path, body):
         route = path.split("?")[0]
+        if route.endswith("/issues/7/events"):
+            return [dict(e, created_at="2026-01-01T00:00:00Z", id=i)
+                    for i, e in enumerate(self.fork_events)]
+        if route.endswith("/collaborators/reviewer/permission"):
+            return self.role
         if "/git/ref/heads/" in route:
             return {"object": {"sha": self.base_tip or self.pr["base"]["sha"]}}
         if "/compare/" in route:
@@ -1319,6 +1324,84 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 12)
         for _, packet in self.calls:
             self.assertEqual(json.loads(packet)["description"], "Check access.")
+
+    def test_table_and_bare_identifiers_never_leave_the_runner(self):
+        value = "12345678-1234-" + "1234-1234-123456789abc"
+        original = self.diff
+        items = (f"| Session ID | {value} |", f"| **Response ID** | `{value}` |",
+                 "thread_" + "AbcDef1234567890")
+        for item in items:
+            with self.subTest(item=item):
+                self.pr["body"] = "Example\n" + item
+                with self.assertRaisesRegex(r.Blocked, "identifier"):
+                    r.run(7)
+                self.pr["body"] = "Review the docs."
+                replacement = FILE["patch"].replace("+d", "+" + item)
+                self.files = [dict(FILE, patch=replacement)]
+                self.diff = original.replace(FILE["patch"], replacement)
+                with self.assertRaisesRegex(r.Blocked, "identifier"):
+                    r.run(7)
+                self.files, self.diff = [FILE], original
+                with self.assertRaisesRegex(r.Blocked, "identifier"):
+                    r.plain(item)
+        self.assertFalse(self.calls)
+        for item in items:
+            for model in r.MODELS:
+                self.answers[model] = dict(PASS, evidence="doc.md mentions " + item)
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 4 * len(items))
+        self.assertFalse(self.reviews)
+
+    def test_missing_discussion_still_reserves_session(self):
+        first = next(iter(r.MODELS))
+        self.answers[first] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        with patch.dict(os.environ, VERTEX_ACCESS_TOKEN=""), self.assertRaises(r.Blocked):
+            r.run(7)
+        root = self.comments.pop()
+        ask = r.ask
+
+        def reused(model, packet):
+            version, session, answer = ask(model, packet)
+            if model == "gemini-4-neon":
+                session = "private-session-" + first
+            return version, session, answer
+
+        with patch.object(r, "ask", reused), self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertIn("Provider reused a session", self.log.getvalue())
+        self.comments.append(root)
+        r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_fork_label_requires_current_maintainer(self):
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        label = {"event": "labeled", "label": self.pr["labels"][0], "actor": {"login": "reviewer", "id": 11}}
+        events = [dict(label, actor={"login": "owner", "id": 1}), dict(label, event="unlabeled"), label]
+        role = {"role_name": "triage", "user": {"id": 11}}
+        self.fork_events, self.role = events, role
+        for event in ({"number": 7}, {}, {"inputs": {"pr": "7"}}):
+            for number in r.select(event):
+                r.run(number)
+        self.assertFalse(self.calls)
+        role.update(role_name="maintain", user={"id": 12})
+        r.run(7)
+        self.assertFalse(self.calls)
+        role["user"]["id"] = 11
+        events.append(dict(label, event="unlabeled"))
+        r.run(7)
+        self.assertFalse(self.calls)
+        events.append(label)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 4)
+        role["role_name"] = "write"
+        self.pr["title"] = "Changed acceptance"
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

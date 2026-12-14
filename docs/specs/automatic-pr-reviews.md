@@ -89,7 +89,10 @@ rules from the base to the providers. Missing, empty or incomplete policy files
 stop the review. It never checks out the PR,
 interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
-provider costs. Removing it pauses review of subsequent pushes.
+provider costs. Bulk selection can queue a labeled fork. Before sending the
+packet or posting a review, the job verifies that the latest label application
+belongs to an account with the Maintain or Admin role. Removing the label
+pauses review of subsequent pushes.
 
 Before rollout, create a protected `model-reviews` environment in each repository.
 Restrict it to the trusted default branch and control which workflows can use it.
@@ -113,7 +116,8 @@ with repository IDs, the approved workflow on main and GitHub-hosted runners.
 The service account needs prediction and service usage permissions. No Google
 service account key is needed. Confirm model availability and the latest Neon
 and Hydrogen IDs before rollout. Update the script and tests together, then
-pin the reviewed script commit in both checkout steps. Update reusable workflow
+pin the reviewed script commit in both checkout steps. Offline CI checks that
+the pins agree and point to the tested script. Update reusable workflow
 callers to the reviewed workflow commit.
 
 Run `python3 -B scripts/pr_review/test_review.py` from the repository root.
@@ -136,7 +140,8 @@ is required for a fresh automated verdict.
 Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A keyed fingerprint
 in each signed review detects session reuse within the same round across
-retries. The provider session ID stays private. A missing key blocks provider
+retries. A signed fingerprint stays reserved if a discussion is unavailable.
+The provider session ID stays private. A missing key blocks provider
 calls. A separate signature identifies older rounds even if their discussions
 changed or a model was retired. Only configured models can fill current slots.
 

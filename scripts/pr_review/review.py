@@ -63,9 +63,9 @@ def visible_markdown(text):
 
 
 def private_identifier(text, source):
-    if re.search(r"\b(?:resp_|chatcmpl-|sess_)[\w-]{12,}", text, re.IGNORECASE):
+    if re.search(r"\b(?:resp_|chatcmpl-|sess_|thread_)[\w-]{12,}", text, re.IGNORECASE):
         return True
-    label = r"""\b((?:response|session|thread)[\s_-]*id)["']?\s*([:=])\s*(["']?)([\w-]{12,})"""
+    label = r"""\b((?:response|session|thread)[\s_-]*id)["']?\s*([:=|,])\s*(["']?)([\w-]{12,})"""
     for match in re.finditer(label, text, re.IGNORECASE):
         # Restrict code exceptions to assignments in the diff. Human
         # labels and annotations never establish a callable expression.
@@ -128,13 +128,29 @@ def pages(path):
     raise Blocked("Too many GitHub pages")
 
 
-def eligible(pr):
+def maintainer_label(pr):
+    # Check the latest application, including after removal and reapplication.
+    # A triager can add a label. Verify both the account ID and its current role.
+    changes = (event for event in pages(f"issues/{pr['number']}/events")
+               if event["event"] in ("labeled", "unlabeled")
+               and event["label"]["name"] == "review-models")
+    last = max(changes, key=lambda row: (row["created_at"], row["id"]), default=None)
+    if not last or last["event"] != "labeled" or not last.get("actor"):
+        return False
+    actor = last["actor"]
+    access = github(f"collaborators/{quote(actor['login'], safe='')}/permission")
+    return (access["user"]["id"] == actor["id"]
+            and access["role_name"] in ("maintain", "admin"))
+
+
+def eligible(pr, *, candidate=False):
     if pr["state"] != "open" or pr["draft"] or not pr["head"]["repo"]:
         return False
     if pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"]:
         return True
-    # Public forks need a maintainer's opt-in to incur model costs.
-    return any(label["name"] == "review-models" for label in pr["labels"])
+    # Bulk selection only builds the matrix. Every job checks authorization.
+    return (any(label["name"] == "review-models" for label in pr["labels"])
+            and (candidate or maintainer_label(pr)))
 
 
 class ScanExpired(Exception):
@@ -154,12 +170,12 @@ def select(event):
     else:
         # Rotate before filtering completed rounds so persistent failures cannot
         # monopolize the matrix. Each scheduled window is six hours.
-        ready = sorted((pr for pr in pages("pulls") if eligible(pr)), key=lambda pr: pr["number"])
+        ready = sorted((pr for pr in pages("pulls") if eligible(pr, candidate=True)), key=lambda pr: pr["number"])
         batch = 64
         windows = max(1, (len(ready) + batch - 1) // batch)
         start = (int(time.time() // 21600) % windows) * batch
         candidates = ready[start:start + batch]
-    pending = {pr["number"] for pr in candidates if eligible(pr)}
+    pending = {pr["number"] for pr in candidates if eligible(pr, candidate=not number)}
     if number or not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
         return sorted(pending)
     # Selection runs on the main thread of its own Ubuntu process. A hard
@@ -596,7 +612,7 @@ def session_fingerprint(key, session):
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
 
 
-def verified_verdict(path, review, key, model, comments, *, historical=False, sessions=None):
+def verified_verdict(path, review, key, model, comments, *, historical=False):
     first, _, body = review["body"].partition("\n\n")
     require(first.startswith(prefix(key, model)), "Missing review receipt")
     marker = first.removeprefix(prefix(key, model))
@@ -606,10 +622,6 @@ def verified_verdict(path, review, key, model, comments, *, historical=False, se
               and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
     expected = receipt(path, key, model, match[1], body, inline, comments, historical=historical)
     require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
-    if sessions is not None:
-        tag = re.search(r"^<!-- fingerprint:([a-f0-9]{64}) -->$", body, re.MULTILINE)
-        require(tag and tag[1] not in sessions, "Missing or duplicate session fingerprint")
-        sessions.add(tag[1])
     return "MANUAL" if "<!-- manual-anchor -->" in body.splitlines() else match[1]
 
 
@@ -624,7 +636,7 @@ def identity_tag(secret, path, key, model, head, prose):
     return hmac.digest(secret, json.dumps(fields).encode(), "sha256").hex()
 
 
-def historical_identity(path, review, key, model):
+def verified_identity(path, review, key, model, *, historical=False):
     # This proves only which comparison the review belongs to. It cannot
     # authenticate a verdict or authorize reuse of any discussion.
     body = review["body"].lstrip("\r\n")
@@ -636,7 +648,7 @@ def historical_identity(path, review, key, model):
         return False
     keys = [signing_key()]
     previous_key = os.environ.get("REVIEW_PREVIOUS_RECEIPT_KEY", "")
-    if len(previous_key.strip()) >= 32:
+    if historical and len(previous_key.strip()) >= 32:
         keys.append(previous_key.encode())
     return any(hmac.compare_digest(match[1], identity_tag(secret, path, key, model, review["commit_id"], prose))
                for secret in keys)
@@ -657,7 +669,7 @@ def previous(path, key, head, sessions=None):
             # Changes to model IDs, the target branch or acceptance text
             # start fresh rounds even if the PR head stays the same.
             old = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", body)
-            if old and historical_identity(path, review, old[1], old[2]):
+            if old and verified_identity(path, review, old[1], old[2], historical=True):
                 continue
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
@@ -673,7 +685,7 @@ def previous(path, key, head, sessions=None):
                           if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
             if len(candidates) == 1:
                 prior, model = next(iter(candidates))
-                if prior != key and historical_identity(path, review, prior, model):
+                if prior != key and verified_identity(path, review, prior, model, historical=True):
                     continue
             slots = {model for prior, model in candidates if prior == key}
             require(len(slots) == 1 and slots <= MODELS.keys() and slots.isdisjoint(found),
@@ -686,6 +698,12 @@ def previous(path, key, head, sessions=None):
         require(len(slots) == 1 and slots[0] not in found, "Ambiguous review or discussion identity")
         model = slots[0]
         try:
+            # The active identity signature covers the fingerprint separately
+            # from discussions. Reserve it even if a comment lookup fails.
+            require(verified_identity(path, review, key, model), "Unverified review identity")
+            tag = re.search(r"^<!-- fingerprint:([a-f0-9]{64}) -->$", body, re.MULTILINE)
+            require(tag and tag[1] not in sessions, "Missing or duplicate session fingerprint")
+            sessions.add(tag[1])
             if comments is None:
                 try:
                     comments = {c["id"]: c for c in pages(path + "/comments")}
@@ -694,7 +712,7 @@ def previous(path, key, head, sessions=None):
                     # verified without the PR's complete discussion list.
                     own = list(pages(f"{path}/reviews/{review['id']}/comments"))
                     require(not own, "Discussion lookup incomplete")
-            found[model] = verified_verdict(path, review, key, model, comments or {}, sessions=sessions)
+            found[model] = verified_verdict(path, review, key, model, comments or {})
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
     return found
