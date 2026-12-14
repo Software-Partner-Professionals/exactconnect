@@ -48,7 +48,8 @@ stripping template comments. Check the visible text before requesting review.
 Reviewers should return BLOCKED if they lack context and include any confirmed
 findings. A blocked review still fails the job. The script checks the description,
 rules and diff for common credentials and recognizable session identifiers
-before sending them. It cannot detect every secret or unlabeled identifier.
+before sending them. It also checks each side of a hunk without diff markers.
+It cannot detect every secret or unlabeled identifier.
 Inspect changes before pushing or labeling a fork.
 
 Each verdict needs an explanation. For a PASS, the evidence starts with the
@@ -66,7 +67,9 @@ Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Bulk runs rotate through groups of up to
 64 eligible PRs every six hours, ordered by PR number. Within each group a scan
 skips comparisons with four verified passes. It reuses recorded verdicts and
-requests only missing reviews. Individual PR events bypass the batch limit.
+requests only missing reviews. After three minutes the selector stops checking
+history and sends the remaining eligible PRs to their individual jobs for
+verification. Individual PR events bypass the batch limit.
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing

@@ -1099,6 +1099,77 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "identity"):
             r.run(7)
 
+    def test_multiline_sensitive_values_on_both_sides_of_a_patch(self):
+        token = "opaque" * 6
+        for label, value in (('"Authorization":', '"Bearer ' + token + '"'), ("Session ID:", token)):
+            for change in (
+                f"@@ -0,0 +1,2 @@\n+{label}\n+{value}",
+                f"@@ -1,2 +0,0 @@\n-{label}\n-{value}",
+                f"@@ -1,2 +1,2 @@\n {label}\n-{value}\n+removed",
+                f"@@ -1,2 +1,2 @@\n {label}\n-removed\n+{value}",
+            ):
+                rows = change.splitlines()
+                self.files = [dict(FILE, patch=change, additions=sum(x.startswith("+") for x in rows),
+                                   deletions=sum(x.startswith("-") for x in rows))]
+                self.diff = "diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n" + change + "\n"
+                with self.subTest(label=label), self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                    r.run(7)
+        self.assertFalse(self.calls)
+        self.assertNotIn(token, self.log.getvalue())
+
+    def test_markdown_emphasis_on_previous_verdict_or_priority(self):
+        original = self.diff
+        provider = "OpenAI"
+        priority = "P1"
+        for heading in (f"{provider} · model · role · **FAIL**", f"**[{priority}]** `Blocking` check this"):
+            self.pr["body"] = "Example\n" + heading
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            patch_text = FILE["patch"].replace("+d", "+" + heading)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = original.replace(FILE["patch"], patch_text)
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+            self.files = [FILE]
+            self.diff = original
+        self.assertFalse(self.calls)
+
+    def test_identifier_factory_is_not_a_literal_session(self):
+        source = "session_id = generate_session_id()"
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source))]
+        self.diff = self.diff.replace("+d", "+" + source)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.pr["body"] = "session_id = " + "a1" * 16
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_scan_deadline_preserves_unchecked_and_failed_candidates(self):
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        candidates = [pull(n) for n in range(1, 65)]
+        clock = [0]
+
+        def slow(*args):
+            clock[0] += 60
+            if clock[0] == 60:
+                return dict.fromkeys(r.MODELS, "PASS")
+            raise TimeoutError
+        with (patch.object(r, "pages", return_value=candidates),
+              patch.object(r.time, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(r, "previous", side_effect=slow)):
+            self.assertEqual(r.select({}), list(range(2, 65)))
+        self.assertLess(clock[0], 300)
+
+    def test_interrupted_scan_enqueues_current_and_remaining_prs(self):
+        os.environ["GITHUB_EVENT_NAME"] = "push"
+        candidates = [pull(n) for n in range(1, 5)]
+        results = [{}, dict.fromkeys(r.MODELS, "PASS"), r.ScanExpired()]
+        with (patch.object(r, "pages", return_value=candidates),
+              patch.object(r, "previous", side_effect=results)):
+            self.assertEqual(r.select({}), [1, 3, 4])
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])

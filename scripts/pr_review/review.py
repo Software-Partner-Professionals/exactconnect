@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import sys
 import time
 import unicodedata
@@ -42,6 +43,13 @@ def unique_keys(pairs):
     return result
 
 
+def markdown_text(text):
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = re.sub(r"[`*~\\]", "", text)
+    # Remove emphasis at word boundaries, not underscores within keys.
+    return re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", text)
+
+
 def check_credentials(text):
     # Reject recognizable credential formats before transfer. Never log a match.
     pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
@@ -50,13 +58,10 @@ def check_credentials(text):
                r"\bya29\.[\w.-]{12,}|"
                r"""\bAuthorization["']?\s*[:=]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
     identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
-                  r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}""")
+                  r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}(?![\w-]|[ \t]*\()""")
     # Check rendered text as well as raw input. Markdown can wrap
     # either the label or the value in emphasis, a link or a code span.
-    rendered = unicodedata.normalize("NFKC", html.unescape(text))
-    rendered = re.sub(r"[`*~\\\[\]<>]", "", rendered)
-    # Remove emphasis at word boundaries, not underscores within keys.
-    rendered = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", rendered)
+    rendered = re.sub(r"[\[\]<>]", "", markdown_text(text))
     for value in (text, rendered):
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
         require(not re.search(identifier, value, re.IGNORECASE),
@@ -107,7 +112,16 @@ def eligible(pr):
     return any(label["name"] == "review-models" for label in pr["labels"])
 
 
+class ScanExpired(Exception):
+    """Stop the optional history scan without suppressing the matrix."""
+
+
+def expire_scan(*_):
+    raise ScanExpired
+
+
 def select(event):
+    deadline = time.monotonic() + 180
     number = event.get("number") or (event.get("inputs") or {}).get("pr")
     if number:
         require(re.fullmatch(r"[1-9][0-9]*", str(number)), "Enter a positive PR number")
@@ -120,22 +134,35 @@ def select(event):
         windows = max(1, (len(ready) + batch - 1) // batch)
         start = (int(time.time() // 21600) % windows) * batch
         candidates = ready[start:start + batch]
-    sdk = sdk_revision()
-    chosen = []
-    for pr in candidates:
-        if not eligible(pr):
-            continue
-        if not number and os.environ.get("GITHUB_EVENT_NAME") in ("schedule", "push"):
+    pending = {pr["number"] for pr in candidates if eligible(pr)}
+    if number or not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
+        return sorted(pending)
+    # Selection runs on the main thread of its own Ubuntu process. A hard
+    # deadline also interrupts a long paginated lookup. Per-PR jobs check
+    # history again for every candidate we could not rule out in time.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return sorted(pending)
+    original = signal.signal(signal.SIGALRM, expire_scan)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        sdk = sdk_revision()
+        for pr in candidates:
+            if time.monotonic() >= deadline:
+                break
             try:
                 pr = live_base(pr)
                 reviews = previous(f"pulls/{pr['number']}", round_key(pr, sdk), pr["head"]["sha"])
             except (Blocked, *REQUEST_ERRORS):
-                # Reconcile in this PR's job so a bad receipt cannot stop the entire scan.
-                reviews = {}
-            if len(reviews) == len(MODELS) and all(v == "PASS" for v in reviews.values()):
                 continue
-        chosen.append(pr["number"])
-    return chosen
+            if len(reviews) == len(MODELS) and all(v == "PASS" for v in reviews.values()):
+                pending.discard(pr["number"])
+    except (ScanExpired, Blocked, *REQUEST_ERRORS):
+        print("Bulk history scan incomplete. Remaining PRs will check their own reviews.")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, original)
+    return sorted(pending)
 
 
 def live_base(pr):
@@ -253,7 +280,7 @@ def check_review_history(text):
                r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]{1,256}·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
-    normalized = unicodedata.normalize("NFKC", html.unescape(text))
+    normalized = markdown_text(text)
     # Match visible headings across Markdown, quotes and diff prefixes.
     wrapped = re.sub(r"(?m)^[+\- ]?(?:[ \t]*>[ \t]*)*", "", normalized)
     wrapped = " ".join(wrapped.split())
@@ -298,6 +325,17 @@ def acceptance_text(text):
     return text.strip()
 
 
+def screen_hunks(patch):
+    # A diff prefix can separate a sensitive label from the value on the
+    # next line. Reconstruct each side without joining unrelated hunks.
+    for hunk in re.split(r"(?m)^@@ [^\n]*\n", patch)[1:]:
+        rows = hunk.split("\n")
+        for sign in ("-", "+"):
+            text = "\n".join(row[1:] for row in rows if row.startswith((" ", sign)))
+            check_credentials(text)
+            check_review_history(text)
+
+
 def comparison(pr, sdk):
     title = acceptance_text(pr["title"])
     description = acceptance_text(pr["body"] or "")
@@ -323,6 +361,7 @@ def comparison(pr, sdk):
         patch = rest[hunk.start():].removesuffix("\n") if hunk else ""
         require(patch == (file.get("patch") or ""), "Mismatched GitHub patch")
         lines.update(changed_lines(file, rest))
+        screen_hunks(patch)
     require(len(lines) == sum(f["additions"] + f["deletions"] for f in files), "Incomplete PR diff")
     fields = {
         "repository": os.environ["GITHUB_REPOSITORY"], "number": pr["number"],
