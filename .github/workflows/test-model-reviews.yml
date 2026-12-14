@@ -1,0 +1,41 @@
+name: Test review automation
+
+on:
+  pull_request:
+    paths:
+      - scripts/pr_review/**
+      - .github/workflows/test-model-reviews.yml
+      - .github/workflows/model-reviews.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Offline review tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Resolve both trusted script pins from the PR history.
+      - name: Verify the tested script matches both review jobs
+        shell: ruby {0}
+        run: |
+          require "yaml"
+          jobs = YAML.safe_load(File.read(".github/workflows/model-reviews.yml")).fetch("jobs")
+          pins = %w[select review].map do |job|
+            steps = jobs.fetch(job).fetch("steps")
+            checkout = steps.select { |s| s["uses"].to_s.start_with?("actions/checkout@") }
+            abort "Expected one checkout per job" unless checkout.size == 1
+            checkout.first.fetch("with").fetch("ref")
+          end
+          abort "Expected one shared script commit" unless pins.uniq.size == 1 && /\A[0-9a-f]{40}\z/.match?(pins.first)
+          blobs = [pins.first, "HEAD"].map do |ref|
+            oid = IO.popen(["git", "rev-parse", "--verify", "#{ref}:scripts/pr_review/review.py"], &:read)
+            abort "Cannot resolve review script" unless $?.success?
+            oid
+          end
+          abort "Review jobs use a stale script" unless blobs.uniq.size == 1
+      - run: python3 -B scripts/pr_review/test_review.py
