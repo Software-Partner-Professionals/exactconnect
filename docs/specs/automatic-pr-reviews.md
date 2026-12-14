@@ -48,7 +48,9 @@ stripping template comments. Check the visible text before requesting review.
 Reviewers should return BLOCKED if they lack context and include any confirmed
 findings. A blocked review still fails the job. The script checks the description,
 rules and diff for common credentials and recognizable session identifiers
-before sending them. It also checks each side of a hunk without diff markers.
+before sending them. It rejects exact matches for the configured receipt
+keys in review inputs and model prose. It also checks each side of a hunk
+without diff markers.
 It cannot detect every secret or unlabeled identifier.
 Inspect changes before pushing or labeling a fork.
 
@@ -93,8 +95,9 @@ interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
 provider costs. Bulk selection can queue a labeled fork. Before sending the
 packet or posting a review, the job verifies that the latest label application
-belongs to an account with the Maintain or Admin role. Removing the label
-pauses review of subsequent pushes.
+belongs to an account with the Maintain or Admin role. It rechecks the
+application event ID after the permission lookup. Removing the label pauses
+review of subsequent pushes.
 
 Before rollout, create a protected `model-reviews` environment in each repository.
 Restrict it to the trusted default branch and control which workflows can use it.

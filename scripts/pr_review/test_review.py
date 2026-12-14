@@ -1656,6 +1656,98 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         self.assertEqual(len(self.calls), 4)
 
+    def assert_private_input(self, item):
+        original = self.diff
+        self.pr["body"] = "Example\n" + item
+        with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+            r.run(7)
+        self.pr["body"] = "Check access."
+        for before in ("-b", "+d"):
+            replacement = FILE["patch"].replace(before, before[0] + item)
+            self.files = [dict(FILE, patch=replacement)]
+            self.diff = original.replace(FILE["patch"], replacement)
+            with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                r.run(7)
+        self.files, self.diff = [FILE], original
+        with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+            r.plain(item)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.reviews)
+        self.assertNotIn(item, self.log.getvalue())
+
+    def test_password_in_url(self):
+        for scheme in ("https", "postgresql"):
+            self.assert_private_input(scheme + "://" + "user:synthetic" + "@example.invalid/db")
+        r.check_credentials("https://example.invalid/path")
+
+    def test_identifier_options(self):
+        value = "12345678-1234-" + "1234-1234-123456789abc"
+        for item in (f"--session-id {value}", f'--thread-id "{value}"', f"--response_id '{value}'"):
+            self.assert_private_input("tool " + item)
+
+    def test_receipt_key_disclosure(self):
+        for name in ("REVIEW_RECEIPT_KEY", "REVIEW_PREVIOUS_RECEIPT_KEY"):
+            secret = "sample" * 7
+            with patch.dict(os.environ, {name: secret}):
+                self.assert_private_input(secret)
+                self.answers = {m: dict(PASS, evidence="doc.md " + secret) for m in r.MODELS}
+                with self.assertRaises(r.Blocked):
+                    r.run(7)
+                self.assertFalse(self.reviews)
+                self.assertNotIn(secret, self.log.getvalue())
+                self.calls.clear()
+
+    def test_replaced_label_during_permission_lookup(self):
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        event = {"event": "labeled", "label": self.pr["labels"][0], "actor": {"login": "reviewer", "id": 11}}
+        self.role = {"role_name": "maintain", "user": {"id": 11}}
+
+        def replace(path, body=None):
+            nonlocal count
+            if path.endswith("/triager/permission"):
+                return {"role_name": "triage", "user": {"id": 22}}
+            if path.endswith("/permission"):
+                count += 1
+                if count == replace_at:
+                    self.fork_events.extend([dict(event, event="unlabeled"),
+                                             dict(event, actor={"login": "triager", "id": 22})])
+            return self.github("/repos/owner/repo/" + path, body)
+
+        # Replace the grant before dispatch and then before publication.
+        for replace_at, expected_calls in ((2, 0), (3, 4)):
+            count = 0
+            self.fork_events = [event]
+            with patch.object(r, "github", replace), self.assertRaisesRegex(r.Blocked, "changed"):
+                r.run(7)
+            self.assertEqual(len(self.calls), expected_calls)
+            self.assertFalse(self.reviews)
+
+    def test_unrelated_review_during_outage(self):
+        self.reviews.append({"user": {"login": r.BOT}, "id": 1, "node_id": "node-one",
+                             "state": "COMMENTED", "commit_id": self.pr["head"]["sha"], "body": "Other job"})
+        self.lookup = {"data": {"node": {"id": "node-one", "body": "Other job", "lastEditedAt": None}}}
+
+        def outage(path, body=None):
+            if path.startswith("pulls/7/comments?"):
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", outage):
+            r.run(7)
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 5)
+
+    def test_pinned_action_in_finding(self):
+        pin = "actions/checkout" + "@" + "a" * 40
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[dict(FINDING, issue="Check " + pin)])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn(r.code_span(pin), self.comments[0]["body"])
+        with self.assertRaisesRegex(r.Blocked, "mention"):
+            r.plain(pin + " @user")
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])

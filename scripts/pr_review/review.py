@@ -71,6 +71,9 @@ def private_identifier(text, source):
             continue
         return True
     # Match the end of environment variable names as well as standalone labels.
+    option = r"""(?:^|\s)--?(?:response|session|thread)[_-]?id\s+["']?[\w-]{12,}"""
+    if re.search(option, text, re.IGNORECASE):
+        return True
     label = r"""(?:\b|(?<=_))((?:response|session|thread)[\s_-]*id)["']?(?:\s*\])?\s*([:=|,])\s*(["']?)(?=([\w-]{12,}))"""
     for match in re.finditer(label, text, re.IGNORECASE):
         # A list of names, such as a CSV header, has no value in this pair.
@@ -117,7 +120,8 @@ def table_values(text):
 
 def check_credentials(text, *, source=False):
     # Reject recognizable credential formats before transfer. Never log a match.
-    pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
+    pattern = (r"//[^/\s?#@]*:[^/\s?#@]+@|"
+               r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bya29\.[\w.-]{12,}|"
@@ -127,7 +131,10 @@ def check_credentials(text, *, source=False):
     rendered = markdown_text(text)
     visible = visible_markdown(rendered)
 
+    protected = [os.environ.get(name) for name in ("REVIEW_RECEIPT_KEY", "REVIEW_PREVIOUS_RECEIPT_KEY")]
+
     def inspect(value, code):
+        require(not any(key and key in value for key in protected), "Possible credential. Review manually.")
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
         require(not private_identifier(value, code), "Possible session identifier. Review manually.")
 
@@ -178,19 +185,27 @@ def pages(path):
     raise Blocked("Too many GitHub pages")
 
 
-def maintainer_label(pr):
+def latest_label(pr):
     # Check the latest application, including after removal and reapplication.
-    # A triager can add a label. Verify both the account ID and its current role.
     changes = (event for event in pages(f"issues/{pr['number']}/events")
                if event["event"] in ("labeled", "unlabeled")
                and event["label"]["name"] == "review-models")
     last = max(changes, key=lambda row: (row["created_at"], row["id"]), default=None)
     if not last or last["event"] != "labeled" or not last.get("actor"):
-        return False
+        return None
+    return last
+
+
+def maintainer_label(pr):
+    # A triager can add a label. Verify both the account ID and its current role.
+    last = latest_label(pr)
+    if not last:
+        return None
     actor = last["actor"]
     access = github(f"collaborators/{quote(actor['login'], safe='')}/permission")
-    return (access["user"]["id"] == actor["id"]
-            and access["role_name"] in ("maintain", "admin"))
+    if access["user"]["id"] == actor["id"] and access["role_name"] in ("maintain", "admin"):
+        return last["id"]
+    return None
 
 
 def eligible(pr, *, candidate=False):
@@ -200,7 +215,7 @@ def eligible(pr, *, candidate=False):
         return True
     # Bulk selection only builds the matrix. Every job checks authorization.
     return (any(label["name"] == "review-models" for label in pr["labels"])
-            and (candidate or maintainer_label(pr)))
+            and (candidate or maintainer_label(pr) is not None))
 
 
 class ScanExpired(Exception):
@@ -474,8 +489,14 @@ def comparison(pr, sdk):
 
 
 def check_current(pr, sdk):
-    # Resolve potentially paginated authorization before the final snapshot.
-    require(eligible(pr), "Comparison changed. Discarding stale results.")
+    # A replacement label must not inherit the original actor's permission.
+    # Finish both paginated lookups before reading the final PR snapshot.
+    if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
+        event_id = maintainer_label(pr)
+        refreshed = github(f"pulls/{pr['number']}")
+        require(event_id is not None and eligible(refreshed, candidate=True)
+                and (event := latest_label(refreshed)) and event["id"] == event_id,
+                "Fork authorization changed. Discarding stale results.")
     current = github(f"pulls/{pr['number']}")
     require(eligible(current, candidate=True)
             and current["head"]["repo"]["id"] == pr["head"]["repo"]["id"]
@@ -625,9 +646,9 @@ def plain(text):
     text = " ".join(text.split())
     require(not re.search(r"https?://|www\.|-----BEGIN |\b(?:sk-|gh[pousr]_)[\w-]{12,}", text, re.IGNORECASE),
             "Unsafe text requires maintainer inspection")
-    # Scoped packages overlap GitHub team mention syntax. Keep each inside
-    # a code span and reject any other raw at-sign.
-    parts = re.split(r"(@[\w.-]+/[\w.-]*[\w-])", text)
+    # Keep scoped packages and fully pinned actions in inert code spans.
+    action = r"(?<![\w./@-])[\w.-]+/[\w./-]+@[0-9a-fA-F]{40}(?![\w-])"
+    parts = re.split(rf"({action}|@[\w.-]+/[\w.-]*[\w-])", text)
     require(not any("@" in p for p in parts[::2]), "Unsafe mention")
     return "".join(code_span(p) if i % 2 else re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", p)
                    for i, p in enumerate(parts))
@@ -753,6 +774,10 @@ def previous(path, key, head, sessions=None):
             old = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", body)
             if old and old[1] != key and verified_identity(path, review, old[1], old[2], historical=True):
                 continue
+            # Independent node evidence can exclude another workflow even
+            # while the PR-wide discussion list is unavailable.
+            if not current and unrelated_submission(review):
+                continue
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
             # A reply can have an empty review body. Unidentified submissions
@@ -765,8 +790,6 @@ def previous(path, key, head, sessions=None):
             # Only the independent signature can establish historical identity.
             candidates = {m.groups() for c in related if not c.get("in_reply_to_id")
                           if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
-            if not current and not candidates and unrelated_submission(review):
-                continue
             require(len(candidates) == 1, "Ambiguous review or discussion identity")
             prior, model = next(iter(candidates))
             if prior != key and verified_identity(path, review, prior, model, historical=True):
