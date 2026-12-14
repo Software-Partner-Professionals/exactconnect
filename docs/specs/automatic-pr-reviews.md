@@ -117,10 +117,15 @@ old path and patch. If the snapshot is unavailable, retry the unposted review.
 If a location differs, the signed review lists its side and line under
 **Manual review** and keeps other valid inline findings. The job reports MANUAL
 and cannot pass until the comparison is reconciled, even for a suggestion.
+A retry reuses that signed MANUAL result after the snapshot catches up.
+Check the affected lines manually and record the resolution. A new comparison
+is required for a fresh automated verdict.
 
 Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
-verdict, review text, inline comments and shared replies. A missing key blocks
-provider calls. After key rotation, verify older receipts manually and start
+verdict, review text, inline comments and shared replies. A keyed fingerprint
+in each signed review detects session reuse within the same round across
+retries. The provider session ID stays private. A missing key blocks provider
+calls. After key rotation, verify older receipts manually and start
 a fresh comparison. A recurring finding can still match an old discussion whose
 signature no longer verifies. Complete that review and reconcile the existing
 thread manually. A fresh comparison alone cannot authenticate that thread.
@@ -134,8 +139,9 @@ a retry reserves the affected review, requests missing reviews and fails
 until it can verify all four passes. The visible round and model or a surviving
 inline finding can reserve a slot after receipt damage. Only a valid signature
 can establish a pass.
-Conflicting identities stop the retry. Reconcile damaged inline comments and replies
-manually before posting at the same location.
+An unidentified Actions bot review on the same head stops the retry. Check
+its associated comments before requesting a replacement. Reconcile damaged
+inline comments and replies manually before posting at the same location.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
 [merge requirements](../ENGINEERING.md#merge-authority)

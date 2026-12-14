@@ -831,6 +831,83 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "evidence"):
             r.validate(dict(FAIL, evidence="a" * 1601))
 
+    def test_markdown_session_identifiers_stay_private(self):
+        value = "12345678-" + "1234-1234-1234-123456789abc"
+        for label in ("Session ID: `{}`", "**Thread ID:** `{}`", "`responseId` = **{}**"):
+            self.pr["body"] = "Example\n" + label.format(value)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.plain(self.pr["body"])
+        self.assertFalse(self.calls)
+
+    def test_rendered_findings_cannot_enter_review_input(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = dict(FAIL, findings=[dict(FINDING, fix="Remove c.")])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        for row in self.comments:
+            markdown = next(line for line in row["body"].splitlines() if line.startswith("**[P"))
+            for visible in (markdown, markdown.replace("**", "")):
+                self.pr["body"] = "Check access.\n" + visible
+                with self.assertRaisesRegex(r.Blocked, "previous review"):
+                    r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_clean_previous_round_needs_no_discussions(self):
+        r.run(7)
+        self.base_tip = "f" * 40
+
+        def outage(path, body=None):
+            if path.startswith("pulls/7/comments?"):
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=outage):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 8)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_empty_blocked_review_cannot_be_replaced(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, verdict="BLOCKED", evidence="Missing requirements.")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.answers.clear()
+        for damaged in ("", "Removed review text"):
+            self.reviews[0]["body"] = damaged
+            with self.assertRaisesRegex(r.Blocked, "identity"):
+                r.run(7)
+            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(len(self.reviews), 4)
+
+    def test_duplicate_provider_session_stays_rejected_on_retry(self):
+        ask = r.ask
+
+        def duplicate(model, packet):
+            version, session, answer = ask(model, packet)
+            if model.startswith("gpt-"):
+                session = "same-test-response"
+            return version, session, answer
+        with patch.object(r, "ask", side_effect=duplicate):
+            for _ in range(2):
+                with self.assertRaises(r.Blocked):
+                    r.run(7)
+                self.assertEqual(len(self.reviews), 3)
+        r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        self.assertNotIn("same-test-response", str(self.reviews) + self.log.getvalue())
+
+    def test_bad_snapshot_patch_does_not_drop_other_files(self):
+        second = dict(FILE, filename="other.md")
+        self.files.append(second)
+        self.diff += self.diff.replace("doc.md", "other.md")
+        self.snapshot.append(dict(second, patch=FILE["patch"].rpartition("\n")[0]))
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[FINDING, dict(FINDING, path="other.md")])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual([row["path"] for row in self.comments], ["doc.md"])
+        self.assertIn("Manual review", self.reviews[0]["body"])
+        self.assertIn("other.md", self.reviews[0]["body"])
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])
@@ -957,6 +1034,8 @@ class ReviewTests(unittest.TestCase):
         r.run(7)
         self.reviews[0]["user"] = {"login": "contributor"}
         self.reviews[1]["body"] = ""
+        self.comments.append({"id": 8, "body": "Reply", "pull_request_review_id": self.reviews[1]["id"],
+                              "user": {"login": r.BOT}, "in_reply_to_id": 7})
         r.run(7)
         self.assertEqual(len(self.calls), 6)
 

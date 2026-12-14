@@ -51,7 +51,12 @@ def check_credentials(text):
     require(not re.search(pattern, text, re.IGNORECASE), "Possible credential. Review manually.")
     identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
                   r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}""")
-    require(not re.search(identifier, text, re.IGNORECASE), "Possible session identifier. Review manually.")
+    # Check rendered identifiers as well as raw input. Markdown can wrap
+    # either the label or the value in emphasis, a link or a code span.
+    rendered = unicodedata.normalize("NFKC", html.unescape(text))
+    rendered = re.sub(r"[`*~\\\[\]<>]", "", rendered)
+    require(not any(re.search(identifier, value, re.IGNORECASE) for value in (text, rendered)),
+            "Possible session identifier. Review manually.")
 
 
 def api(host, path, token, body=None, headers=None):
@@ -241,9 +246,10 @@ def visible_text(text):
 
 def check_review_history(text):
     receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
-               r"<!--\s*(?:(?:finding|reply|slot):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
+               r"<!--\s*(?:(?:finding|reply|slot|fingerprint):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
-    require(not re.search(receipt, text, re.IGNORECASE) and not re.search(heading, text, re.IGNORECASE),
+    finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
+    require(not any(re.search(pattern, text, re.IGNORECASE) for pattern in (receipt, heading, finding)),
             "Detected a previous review in the input. Review manually.")
 
 
@@ -509,7 +515,14 @@ def receipt(path, key, model, verdict, body, comments, discussions, *, historica
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
 
 
-def verified_verdict(path, review, key, model, comments, *, historical=False):
+def session_fingerprint(key, session):
+    # Detect reuse within this comparison without exposing or correlating
+    # provider IDs across reviews of unrelated changes.
+    fields = ["session", os.environ["GITHUB_REPOSITORY"], key, session.strip()]
+    return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
+
+
+def verified_verdict(path, review, key, model, comments, *, historical=False, sessions=None):
     first, _, body = review["body"].partition("\n\n")
     require(first.startswith(prefix(key, model)), "Missing review receipt")
     marker = first.removeprefix(prefix(key, model))
@@ -519,6 +532,10 @@ def verified_verdict(path, review, key, model, comments, *, historical=False):
               and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
     expected = receipt(path, key, model, match[1], body, inline, comments, historical=historical)
     require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
+    if sessions is not None:
+        tag = re.search(r"^<!-- fingerprint:([a-f0-9]{64}) -->$", body, re.MULTILINE)
+        require(tag and tag[1] not in sessions, "Missing or duplicate session fingerprint")
+        sessions.add(tag[1])
     return "MANUAL" if "<!-- manual-anchor -->" in body.splitlines() else match[1]
 
 
@@ -528,7 +545,9 @@ def bot_reviews(path):
             yield dict(review, body=review["body"] or "")
 
 
-def previous(path, key, head):
+def previous(path, key, head, sessions=None):
+    if sessions is None:
+        sessions = set()
     found = {}
     comments = None
     for review in bot_reviews(path):
@@ -538,18 +557,30 @@ def previous(path, key, head):
         # The visible round survives accidental removal of a hidden receipt.
         # It can reserve a slot but can never prove a verdict.
         if key not in body and f"· Round `{key[:12]}`" not in body:
-            # A surviving root can still identify a review whose entire
-            # body was removed. It never authenticates the verdict alone.
+            # A clean receipt from another round needs no discussion lookup.
+            old = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", body)
+            if old and old[2] in MODELS:
+                try:
+                    verified_verdict(path, review, old[1], old[2], {}, historical=True)
+                    continue
+                except Blocked:
+                    pass
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
-            for row in comments.values():
-                if (by_bot(row) and not row.get("in_reply_to_id")
-                        and row["pull_request_review_id"] == review["id"]):
-                    slot = re.search(rf"<!-- slot:{key}:(\S+) -->", row["body"])
-                    if slot:
-                        require(slot[1] in MODELS and found.get(slot[1]) in (None, "UNVERIFIED"),
-                                "Ambiguous review or discussion identity")
-                        found[slot[1]] = "UNVERIFIED"
+            if old and old[2] in MODELS:
+                verified_verdict(path, review, old[1], old[2], comments, historical=True)
+                continue
+            # A reply can have an empty review body. Unidentified submissions
+            # might instead be damaged verdicts and cannot be replaced.
+            related = [c for c in comments.values() if by_bot(c)
+                       and c.get("pull_request_review_id") == review["id"]]
+            if related and all(c.get("in_reply_to_id") for c in related):
+                continue
+            slots = {m[1] for c in related if not c.get("in_reply_to_id")
+                     if (m := re.search(rf"<!-- slot:{key}:(\S+) -->", c["body"]))}
+            require(len(slots) == 1 and slots <= MODELS.keys() and slots.isdisjoint(found),
+                    "Ambiguous review or discussion identity")
+            found[slots.pop()] = "UNVERIFIED"
             continue
         headings = [line for line in body.splitlines() if line.startswith(("**OpenAI · ", "**Google Vertex AI · "))]
         slots = [m for m, role in MODELS.items() if body.startswith(prefix(key, m))
@@ -559,11 +590,11 @@ def previous(path, key, head):
         try:
             if comments is None:
                 try:
-                    found[model] = verified_verdict(path, review, key, model, {})
+                    found[model] = verified_verdict(path, review, key, model, {}, sessions=sessions)
                     continue
                 except Blocked:
                     comments = {c["id"]: c for c in pages(path + "/comments")}
-            found[model] = verified_verdict(path, review, key, model, comments)
+            found[model] = verified_verdict(path, review, key, model, comments, sessions=sessions)
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
     return found
@@ -651,19 +682,25 @@ def comment_anchors(path, files, lines):
         if not source or not file.get("patch"):
             continue
         same_old = all(file.get(k) == source.get(k) for k in ("previous_filename", "patch"))
-        for location, text in changed_lines(file).items():
+        try:
+            snapshot = changed_lines(file)
+        except (Blocked, KeyError, ValueError, TypeError):
+            # A partial snapshot patch only invalidates anchors in this file.
+            continue
+        for location, text in snapshot.items():
             if (location[1] == "RIGHT" or same_old) and lines.get(location) == text:
                 anchors.add(location)
     return anchors
 
 
-def publish(pr, sdk, key, model, version, answer, known, files, lines):
+def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lines):
     path = f"pulls/{pr['number']}"
     base, head = revisions(pr)
     provider = "OpenAI" if model.startswith("gpt-") else "Google Vertex AI"
     verdict = answer["verdict"]
     body = [f"**{provider} · {version} · {MODELS[model]} · {verdict}**",
             supporting_text(answer, files), f"Base `{base}` · Head `{head}` · Round `{key[:12]}`"]
+    body.append(f"<!-- fingerprint:{fingerprint} -->")
     if sdk:
         body.append(f"SDK `{sdk}`")
     comments = {}
@@ -741,32 +778,33 @@ def run(number):
     packet, lines, files = comparison(pr, sdk)
     key = round_key(pr, sdk)
     check_current(pr, sdk)
-    done = previous(path, key, pr["head"]["sha"])
+    sessions = set()
+    done = previous(path, key, pr["head"]["sha"], sessions)
     pending = [m for m in MODELS if m not in done]
     if pending:
         # Collect all answers before posting. No request can see a sibling's verdict.
         with ThreadPoolExecutor(max_workers=4) as pool:
             jobs = {m: pool.submit(ask, m, packet) for m in pending}
-        sessions = set()
         ready = {}
         for model, job in jobs.items():
             try:
                 version, session, answer = job.result()
-                require(session not in sessions, "Provider reused a session")
-                sessions.add(session)
+                fingerprint = session_fingerprint(key, session)
+                require(fingerprint not in sessions, "Provider reused a session")
+                sessions.add(fingerprint)
                 verify(answer, lines, files)
-                ready[model] = (version, answer)
+                ready[model] = (version, answer, fingerprint)
             except Blocked as error:
                 print(f"{model} unavailable: {error}")
             except REQUEST_ERRORS as error:
                 print(f"{model} unavailable: {type(error).__name__}")
         known = None
         failed = False
-        for model, (version, answer) in ready.items():
+        for model, (version, answer, fingerprint) in ready.items():
             try:
                 if known is None and any(f["side"] != "FILE" for f in answer["findings"]):
                     known = threads(path)
-                publish(pr, sdk, key, model, version, answer, known, files, lines)
+                publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lines)
             except (Blocked, *REQUEST_ERRORS) as error:
                 # A POST may already have succeeded. Never repeat an ambiguous
                 # write. Refresh history before the next inline submission.
