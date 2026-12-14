@@ -53,21 +53,31 @@ def markdown_text(text):
     return re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", text)
 
 
-def private_identifier(text):
+def visible_markdown(text):
+    # Keep visible labels, including a bracketed priority inside a link.
+    # Screen the raw text and destinations separately.
+    link = (r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]"
+            r"(?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\[\]\n]*\])")
+    visible = re.sub(link, r"\1", text)
+    return re.sub(r"</?[a-zA-Z][^>\n]{0,256}>", "", visible)
+
+
+def private_identifier(text, source):
     if re.search(r"\b(?:resp_|chatcmpl-|sess_)[\w-]{12,}", text, re.IGNORECASE):
         return True
-    label = r"""\b(?:response|session|thread)[\s_-]*id["']?\s*([:=])\s*(["']?)([\w-]{12,})"""
+    label = r"""\b((?:response|session|thread)[\s_-]*id)["']?\s*([:=])\s*(["']?)([\w-]{12,})"""
     for match in re.finditer(label, text, re.IGNORECASE):
-        # Exempt only a callable or qualified name in an unquoted assignment.
-        # A UUID followed by a parenthetical annotation is still a literal.
-        if (match[1] == "=" and not match[2] and match[3].isidentifier()
-                and re.match(r"[ \t]*(?:\(|\.[^\W\d])", text[match.end():])):
+        # Restrict code exceptions to assignments in the diff. Human
+        # labels and annotations never establish a callable expression.
+        if (source and match[1].isidentifier() and match[2] == "=" and not match[3]
+                and match[4].isidentifier() and not re.fullmatch(r"[a-fA-F0-9]+", match[4])
+                and re.match(r"\(|\.[^\W\d]", text[match.end():])):
             continue
         return True
     return False
 
 
-def check_credentials(text):
+def check_credentials(text, *, source=False):
     # Reject recognizable credential formats before transfer. Never log a match.
     pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
@@ -77,10 +87,10 @@ def check_credentials(text):
     # Keep the original text and link destinations in scope. Also check
     # what the reader sees when a label or value is a Markdown link.
     rendered = markdown_text(text)
-    visible = re.sub(r"\[([^\]\n]+)\]\([^\n)]*\)", r"\1", rendered)
+    visible = visible_markdown(rendered)
     for value in (text, rendered, visible):
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
-        require(not private_identifier(value), "Possible session identifier. Review manually.")
+        require(not private_identifier(value, source), "Possible session identifier. Review manually.")
 
 
 def api(host, path, token, body=None, headers=None):
@@ -296,10 +306,11 @@ def check_review_history(text):
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]{1,256}·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
     normalized = markdown_text(text)
+    visible = visible_markdown(normalized)
     # Match visible headings across Markdown, quotes and diff prefixes.
-    wrapped = re.sub(r"(?m)^[+\- ]?(?:[ \t]*>[ \t]*)*", "", normalized)
+    wrapped = re.sub(r"(?m)^[+\- ]?(?:[ \t]*>[ \t]*)*", "", visible)
     wrapped = " ".join(wrapped.split())
-    for value in (text, normalized, wrapped):
+    for value in (text, normalized, visible, wrapped):
         require(not any(re.search(pattern, value, re.IGNORECASE) for pattern in (receipt, heading, finding)),
                 "Detected a previous review in the input. Review manually.")
 
@@ -335,7 +346,7 @@ def acceptance_text(text):
 
         check = re.sub(r"(?<!`)(`+)[^`\n]+\1(?!`)", example, check)
         require(not re.search(r"`|~~~", check[:check.rfind("<!--")]), "Ambiguous Markdown. Review manually.")
-        text = re.sub(r"^<!--(?:(?!<!--|-->).)*-->[ \t]*\r?$", "", text, flags=re.MULTILINE | re.DOTALL)
+        text = re.sub(r"^ {0,3}<!--(?:(?!<!--|-->).)*-->[ \t]*\r?$", "", text, flags=re.MULTILINE | re.DOTALL)
         require("<!--" not in text, "Ambiguous HTML comment. Review manually.")
     return text.strip()
 
@@ -347,7 +358,7 @@ def screen_hunks(patch):
         rows = hunk.split("\n")
         for sign in ("-", "+"):
             text = "\n".join(row[1:] for row in rows if row.startswith((" ", sign)))
-            check_credentials(text)
+            check_credentials(text, source=True)
             check_review_history(text)
 
 
@@ -383,9 +394,9 @@ def comparison(pr, sdk):
         "base": base, "head": head, "sdk": sdk, "rules": source_rules(base, sdk),
         "title": title, "description": description, "diff": diff,
     }
-    for value in fields.values():
+    for name, value in fields.items():
         if isinstance(value, str):
-            check_credentials(value)
+            check_credentials(value, source=name == "diff")
             check_review_history(value)
     packet = json.dumps(fields, ensure_ascii=False)
     require(len(packet.encode()) <= MAX_PACKET, "Review packet exceeds budget. Review manually.")
