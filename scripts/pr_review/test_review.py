@@ -908,6 +908,72 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("Manual review", self.reviews[0]["body"])
         self.assertIn("other.md", self.reviews[0]["body"])
 
+    def test_retired_model_history_and_threads(self):
+        old = "gpt-6.3-astra"
+        self.answers[old] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        new = "gpt-replacement"
+        self.answers[new] = self.answers.pop(old)
+        with patch.dict(r.MODELS):
+            r.MODELS[new] = r.MODELS.pop(old)
+            r.run(7)
+            r.run(7)
+        self.assertEqual(len(self.reviews), 8)
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(len(self.calls), 8)
+        self.assertIn("discussion_r1", self.reviews[-1]["body"])
+
+    def test_historical_discussion_damage_does_not_block_base_change(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        self.comments.clear()
+        self.answers.clear()
+        self.base_tip = "f" * 40
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.reviews), 8)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_key_rotation_on_same_head(self):
+        r.run(7)
+        previous = os.environ["REVIEW_RECEIPT_KEY"]
+        os.environ["REVIEW_RECEIPT_KEY"] = "rotated-key" * 4
+        os.environ["REVIEW_PREVIOUS_RECEIPT_KEY"] = previous
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.base_tip = "f" * 40
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.reviews), 8)
+        self.assertEqual(len(self.calls), 8)
+        del os.environ["REVIEW_PREVIOUS_RECEIPT_KEY"]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.pr["head"]["sha"] = "e" * 40
+        r.run(7)
+        self.assertEqual(len(self.reviews), 12)
+
+    def test_formatted_authorization_headers_do_not_reach_providers(self):
+        token = "opaque" * 5
+        for wrapper in ("`", "**", "~~"):
+            value = "Authorization: Bearer " + wrapper + token + wrapper
+            self.pr["body"] = "Review the docs.\n" + value
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            patch_text = FILE["patch"].replace("+d", "+" + value)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = self.diff.split("@@")[0] + patch_text + "\n"
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.plain(value)
+            self.files = [FILE]
+            self.diff = self.diff.split("@@")[0] + FILE["patch"] + "\n"
+        self.assertFalse(self.calls)
+        self.assertNotIn(token, self.log.getvalue())
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])

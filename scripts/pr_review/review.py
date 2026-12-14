@@ -48,15 +48,16 @@ def check_credentials(text):
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bAuthorization:\s*(?:Basic|Bearer)\s+[A-Za-z0-9._~+/-]{12,}")
-    require(not re.search(pattern, text, re.IGNORECASE), "Possible credential. Review manually.")
     identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
                   r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}""")
-    # Check rendered identifiers as well as raw input. Markdown can wrap
+    # Check rendered text as well as raw input. Markdown can wrap
     # either the label or the value in emphasis, a link or a code span.
     rendered = unicodedata.normalize("NFKC", html.unescape(text))
     rendered = re.sub(r"[`*~\\\[\]<>]", "", rendered)
-    require(not any(re.search(identifier, value, re.IGNORECASE) for value in (text, rendered)),
-            "Possible session identifier. Review manually.")
+    for value in (text, rendered):
+        require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
+        require(not re.search(identifier, value, re.IGNORECASE),
+                "Possible session identifier. Review manually.")
 
 
 def api(host, path, token, body=None, headers=None):
@@ -246,7 +247,7 @@ def visible_text(text):
 
 def check_review_history(text):
     receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
-               r"<!--\s*(?:(?:finding|reply|slot|fingerprint):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
+               r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
     require(not any(re.search(pattern, text, re.IGNORECASE) for pattern in (receipt, heading, finding)),
@@ -545,6 +546,27 @@ def bot_reviews(path):
             yield dict(review, body=review["body"] or "")
 
 
+def identity_tag(secret, path, key, model, head, prose):
+    fields = ["identity", os.environ["GITHUB_REPOSITORY"], path, key, model, head, prose]
+    return hmac.digest(secret, json.dumps(fields).encode(), "sha256").hex()
+
+
+def historical_identity(path, review, key, model):
+    # This proves only which comparison the review belongs to. It cannot
+    # authenticate a verdict or authorize reuse of any discussion.
+    body = review["body"].partition("\n\n")[2]
+    prose, _, marker = body.rpartition("\n\n")
+    match = re.fullmatch(r"<!-- identity:([a-f0-9]{64}) -->", marker)
+    if not match:
+        return False
+    keys = [signing_key()]
+    previous_key = os.environ.get("REVIEW_PREVIOUS_RECEIPT_KEY", "")
+    if len(previous_key.strip()) >= 32:
+        keys.append(previous_key.encode())
+    return any(hmac.compare_digest(match[1], identity_tag(secret, path, key, model, review["commit_id"], prose))
+               for secret in keys)
+
+
 def previous(path, key, head, sessions=None):
     if sessions is None:
         sessions = set()
@@ -557,19 +579,13 @@ def previous(path, key, head, sessions=None):
         # The visible round survives accidental removal of a hidden receipt.
         # It can reserve a slot but can never prove a verdict.
         if key not in body and f"· Round `{key[:12]}`" not in body:
-            # A clean receipt from another round needs no discussion lookup.
+            # Changes to model IDs, the target branch or acceptance text
+            # start fresh rounds even if the PR head stays the same.
             old = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", body)
-            if old and old[2] in MODELS:
-                try:
-                    verified_verdict(path, review, old[1], old[2], {}, historical=True)
-                    continue
-                except Blocked:
-                    pass
+            if old and historical_identity(path, review, old[1], old[2]):
+                continue
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
-            if old and old[2] in MODELS:
-                verified_verdict(path, review, old[1], old[2], comments, historical=True)
-                continue
             # A reply can have an empty review body. Unidentified submissions
             # might instead be damaged verdicts and cannot be replaced.
             related = [c for c in comments.values() if by_bot(c)
@@ -627,7 +643,7 @@ def threads(path):
         marker = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", review["body"])
         if marker or "· Round `" in review["body"]:
             recognizable.add(review["id"])
-        if marker and marker[2] in MODELS:
+        if marker:
             try:
                 verified_verdict(path, review, marker[1], marker[2], comments, historical=True)
                 trusted.add(review["id"])
@@ -745,6 +761,8 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
         comments[keys] = {"path": finding["path"], "side": finding["side"], "line": finding["line"],
                           "body": f"{note}\n\n<!-- slot:{key}:{model} -->"}
     prose = "\n\n".join(body)
+    identity = identity_tag(signing_key(), path, key, model, head, prose)
+    prose += f"\n\n<!-- identity:{identity} -->"
     digest = receipt(path, key, model, verdict, prose, comments.values(), discussions)
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
     payload = {"commit_id": head, "event": "COMMENT", "body": marker + "\n\n" + prose,

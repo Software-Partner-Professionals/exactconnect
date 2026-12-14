@@ -125,10 +125,18 @@ Retries verify an HMAC-SHA256 signature over the repository, PR number, comparis
 verdict, review text, inline comments and shared replies. A keyed fingerprint
 in each signed review detects session reuse within the same round across
 retries. The provider session ID stays private. A missing key blocks provider
-calls. After key rotation, verify older receipts manually and start
-a fresh comparison. A recurring finding can still match an old discussion whose
-signature no longer verifies. Complete that review and reconcile the existing
-thread manually. A fresh comparison alone cannot authenticate that thread.
+calls. A separate signature identifies older rounds even if their discussions
+changed or a model was retired. Only configured models can fill current slots.
+
+After rotating the key, check old reviews and discussions manually. For routine
+rotation, the protected environment can temporarily retain the last trusted key
+as `REVIEW_PREVIOUS_RECEIPT_KEY`. Reusable workflow callers can pass it by name.
+It only identifies earlier comparisons on the same head. Only the active key
+signs reviews, validates current verdicts and authenticates reusable discussions.
+Start a new comparison after rotation. If the previous key was compromised,
+discard it. Push a new head when earlier signatures cannot be identified.
+Reconcile recurring findings on unverified discussions manually.
+
 At the same location, matching issue text or a matching remedy reuses the thread.
 Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
