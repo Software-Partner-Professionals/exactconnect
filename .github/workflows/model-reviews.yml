@@ -21,6 +21,8 @@ on:
     secrets:
       REVIEW_RECEIPT_KEY:
         required: true
+      REVIEW_PREVIOUS_RECEIPT_KEY:
+        required: false
       OPENAI_API_KEY:
         required: true
       REVIEW_PROJECT:
@@ -55,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 4c9f782329d93cb09bba7c936bc73e890531f08f
+          ref: fee6d3ee71696343a2bcc3aa721a7c5aa36d15d6
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -63,6 +65,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
+          REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
 
   review:
     needs: select
@@ -91,7 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 4c9f782329d93cb09bba7c936bc73e890531f08f
+          ref: fee6d3ee71696343a2bcc3aa721a7c5aa36d15d6
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
@@ -111,6 +114,7 @@ jobs:
           PR_NUMBER: ${{ matrix.pr }}
           GH_TOKEN: ${{ github.token }}
           REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
+          REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           VERTEX_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}
