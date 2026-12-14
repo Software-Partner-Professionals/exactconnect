@@ -78,7 +78,8 @@ on their own.
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing
-the base, head, pinned dependency or PR text starts a new round.
+the base, head, pinned dependency or review input starts a new round. Edits to
+stripped template comments or outer whitespace leave the review input unchanged.
 
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
 with write permission for PR comments. Only the pinned review script runs. It
@@ -165,6 +166,8 @@ At the same location, matching issue text or a matching remedy reuses the thread
 Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.
+Each shared reference records the line at reuse. The review requires manual
+reconciliation if that line changes or becomes unavailable on a retry.
 If a post fails, it checks the comparison again, continues independent reviews
 and reports the failure. If a discussion is unavailable, deleted or edited,
 a retry reserves the affected review, requests missing reviews and fails

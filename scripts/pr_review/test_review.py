@@ -296,6 +296,13 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("discussion_r1", self.reviews[4]["body"])
         r.run(7)
         self.assertEqual(len(self.calls), 8)
+        for line in (2, None):
+            self.comments[0]["line"] = line
+            with self.assertRaisesRegex(r.Blocked, "discussion"):
+                r.run(7)
+        self.comments[0]["line"] = 3
+        r.run(7)
+        self.assertEqual(len(self.calls), 8)
 
     def test_prior_edited_root_cannot_be_signed_again(self):
         self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
@@ -1319,11 +1326,11 @@ class ReviewTests(unittest.TestCase):
 
     def test_standalone_template_indentation(self):
         for count in range(1, 4):
-            self.pr["body"] = "Check access.\n\n" + " " * count + "<!-- template -->"
+            self.pr["body"] = f"Check access {count}.\n\n" + " " * count + "<!-- template -->"
             r.run(7)
         self.assertEqual(len(self.calls), 12)
-        for _, packet in self.calls:
-            self.assertEqual(json.loads(packet)["description"], "Check access.")
+        for index, (_, packet) in enumerate(self.calls):
+            self.assertEqual(json.loads(packet)["description"], f"Check access {index // 4 + 1}.")
 
     def test_table_and_bare_identifiers_never_leave_the_runner(self):
         value = "12345678-1234-" + "1234-1234-123456789abc"
@@ -1458,6 +1465,67 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "identifier"):
             r.run(7)
         self.assertEqual(len(self.calls), 4)
+
+    def test_table_credentials_and_identifier_columns(self):
+        token = "opaque" * 6
+        value = "12345678-1234-" + "1234-1234-123456789abc"
+        rows = (f"| Authorization | Basic {token} |", f"| Authorization | Bearer {token} |",
+                f"| Key | Session ID |\n| --- | :---: |\n| Example | `{value}` |",
+                f"Thread ID | Other\n--- | ---\n{value} | ok",
+                f"> | Key | **Session ID** |\n> | --- | --- |\n> | x\\|y | {value} |",
+                f"Authorization | Other\n--- | ---\nBearer {token} | ok")
+        original = self.diff
+        for item in rows:
+            with self.subTest(header=item.splitlines()[0][:16]):
+                self.pr["body"] = "Example\n" + item
+                with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                    r.run(7)
+                self.pr["body"] = "Check access."
+                with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                    r.plain(item)
+                for sign in ("+", "-"):
+                    count = len(item.splitlines())
+                    old, new = (0, count) if sign == "+" else (count, 0)
+                    patch_text = f"@@ -1,{old} +1,{new} @@\n" + "\n".join(sign + row for row in item.splitlines())
+                    self.files = [dict(FILE, additions=new, deletions=old, patch=patch_text)]
+                    self.diff = original.replace(FILE["patch"], patch_text)
+                    with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                        r.run(7)
+                self.diff, self.files = original, [FILE]
+        self.assertFalse(self.calls)
+
+    def test_only_round_and_inline_slot_survive(self):
+        self.answers["gpt-6.3-astra"] = FAIL
+        with patch.dict(os.environ, VERTEX_ACCESS_TOKEN=""), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.reviews[0]["body"] = next(line for line in self.reviews[0]["body"].splitlines() if "· Round" in line)
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_hidden_edit_preserves_a_failed_round(self):
+        self.answers["gpt-6.3-astra"] = FAIL
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.answers.clear()
+        self.pr["title"] += " "
+        self.pr["body"] += "\n<!-- template -->"
+        with self.assertRaisesRegex(r.Blocked, "Four passing"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.pr["body"] += "\nAlso check retries."
+        r.run(7)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_typed_parameter_and_literal(self):
+        source = "def resume(session_id: SessionIdentifier):"
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source))]
+        self.diff = self.diff.replace("+d", "+" + source)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.check_credentials('session_id: "' + '12345678-1234-1234-1234-123456789abc"', source=True)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

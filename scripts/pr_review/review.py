@@ -76,6 +76,12 @@ def private_identifier(text, source):
         # A list of names, such as a CSV header, has no value in this pair.
         if match[2] == "," and re.fullmatch(r"(?:\w+_)?(?:SESSION|THREAD|RESPONSE)_ID", match[4]):
             continue
+        # Treat unquoted parameter types inside a function signature as code.
+        if (source and match[2] == ":" and not match[3] and match[1].isidentifier()
+                and match[4].isidentifier() and match[4][0].isupper() and match[4].isalpha()
+                and re.search(r"\bdef\s+\w+\s*\([^()]*$", text[max(0, match.start() - 512):match.start()])
+                and re.match(r"\s*[,)=\[]", text[match.end(4):])):
+            continue
         # Restrict code exceptions to assignments in the diff. Human
         # labels and annotations never establish a callable expression.
         if (source and match[1].isidentifier() and match[2] == "=" and not match[3]
@@ -86,20 +92,49 @@ def private_identifier(text, source):
     return False
 
 
+def table_values(text):
+    """Pair sensitive Markdown column names with the cells below them."""
+    column = re.compile(r"authorization|(?:thread|session|response)[ _-]*id", re.IGNORECASE)
+    header = []
+    active = {}
+    for line in text.splitlines():
+        if "|" not in line:
+            header, active = [], {}
+            continue
+        row = line.lstrip(" >\t").rstrip().removeprefix("|").removesuffix("|")
+        cells = [cell.strip() for cell in row.split("|")]
+        if header and all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+            active = {i: match[0] for i, name in enumerate(header) if (match := column.search(name))}
+        else:
+            for i, cell in enumerate(cells):
+                if i in active:
+                    yield active[i] + ": " + cell
+        header = cells
+
+
 def check_credentials(text, *, source=False):
     # Reject recognizable credential formats before transfer. Never log a match.
     pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bya29\.[\w.-]{12,}|"
-               r"""\bAuthorization["']?\s*[:=]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
+               r"""\bAuthorization["']?\s*[:=|,]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
     # Keep the original text and link destinations in scope. Also check
     # what the reader sees when a label or value is a Markdown link.
     rendered = markdown_text(text)
     visible = visible_markdown(rendered)
-    for value in (text, rendered, visible):
+
+    def inspect(value, code):
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
-        require(not private_identifier(value, source), "Possible session identifier. Review manually.")
+        require(not private_identifier(value, code), "Possible session identifier. Review manually.")
+
+    for value in (text, rendered, visible):
+        inspect(value, source)
+    if "|" in rendered:
+        # A literal escaped pipe in an earlier cell cannot shift the columns.
+        table = visible_markdown(markdown_text(text.replace(r"\|", " ")))
+        for field in table_values(table):
+            inspect(field, False)
 
 
 def api(host, path, token, body=None, headers=None):
@@ -226,10 +261,14 @@ def revisions(pr):
     return pr["base"]["sha"], pr["head"]["sha"]
 
 
+def acceptance(pr):
+    return acceptance_text(pr["title"]), acceptance_text(pr["body"] or "")
+
+
 def round_key(pr, sdk):
     # Files and rules are immutable at these commits. PR acceptance text can change.
     inputs = [pr["number"], pr["base"]["ref"], revisions(pr), sdk,
-              pr["title"], pr["body"] or "", list(MODELS.items())]
+              *acceptance(pr), list(MODELS.items())]
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
@@ -327,7 +366,7 @@ def visible_text(text):
 
 def check_review_history(text):
     receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
-               r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
+               r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+(?::\d+)?\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]{1,256}·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
     normalized = markdown_text(text)
@@ -388,8 +427,7 @@ def screen_hunks(patch):
 
 
 def comparison(pr, sdk):
-    title = acceptance_text(pr["title"])
-    description = acceptance_text(pr["body"] or "")
+    title, description = acceptance(pr)
     require(visible_text(description), "Add public acceptance criteria to the PR description")
     base, head = revisions(pr)
     # A PR snapshot can still describe a previous merge base. Take both the
@@ -432,7 +470,7 @@ def check_current(pr, sdk):
     current = github(f"pulls/{pr['number']}")
     require(eligible(current) and current["base"]["ref"] == pr["base"]["ref"]
             and revisions(live_base(current)) == revisions(pr)
-            and (current["title"], current["body"]) == (pr["title"], pr["body"])
+            and acceptance(current) == acceptance(pr)
             and sdk_revision() == sdk, "Comparison changed. Discarding stale results.")
 
 
@@ -605,10 +643,14 @@ def receipt(path, key, model, verdict, body, comments, discussions, *, historica
     field = "original_line" if historical else "line"
     inline = sorted((c["path"], c["side"], c[field], c["body"]) for c in comments)
     shared = []
-    for root, note in re.findall(r"^<!-- shared:(\d+):(\d+) -->$", body, re.MULTILINE):
+    for root, note, line in re.findall(r"^<!-- shared:(\d+):(\d+)(?::(\d+))? -->$", body, re.MULTILINE):
         first, row = discussions.get(int(root)), discussions.get(int(note))
         require(first and row and by_bot(first) and by_bot(row)
                 and (root == note or row.get("in_reply_to_id") == int(root)), "Missing shared discussion")
+        # The signed marker binds the line at reuse. The original location
+        # remains stable for authenticating this discussion on later heads.
+        if not historical:
+            require(line and first["line"] == int(line), "Shared discussion moved")
         shared.append([first["path"], first["side"], first["original_line"], first["body"], row["body"]])
     fields = [os.environ["GITHUB_REPOSITORY"], path, key, model, verdict, body, inline, shared]
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
@@ -674,11 +716,15 @@ def previous(path, key, head, sessions=None):
         body = review["body"]
         # The visible round survives accidental removal of a hidden receipt.
         # It can reserve a slot but can never prove a verdict.
-        if key not in body and f"· Round `{key[:12]}`" not in body:
+        headings = [line for line in body.splitlines() if line.startswith(("**OpenAI · ", "**Google Vertex AI · "))]
+        slots = [m for m, role in MODELS.items() if body.startswith(prefix(key, m))
+                 or any(f" · {m}" in line and f" · {role} · " in line for line in headings)]
+        current = key in body or f"· Round `{key[:12]}`" in body
+        if not current or not slots:
             # Changes to model IDs, the target branch or acceptance text
             # start fresh rounds even if the PR head stays the same.
             old = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", body)
-            if old and verified_identity(path, review, old[1], old[2], historical=True):
+            if old and old[1] != key and verified_identity(path, review, old[1], old[2], historical=True):
                 continue
             if comments is None:
                 comments = {c["id"]: c for c in pages(path + "/comments")}
@@ -686,24 +732,20 @@ def previous(path, key, head, sessions=None):
             # might instead be damaged verdicts and cannot be replaced.
             related = [c for c in comments.values() if by_bot(c)
                        and c.get("pull_request_review_id") == review["id"]]
-            if related and all(c.get("in_reply_to_id") for c in related):
+            if not current and related and all(c.get("in_reply_to_id") for c in related):
                 continue
             # A surviving root can supply the candidate round and model.
             # Only the independent signature can establish historical identity.
             candidates = {m.groups() for c in related if not c.get("in_reply_to_id")
                           if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
-            if len(candidates) == 1:
-                prior, model = next(iter(candidates))
-                if prior != key and verified_identity(path, review, prior, model, historical=True):
-                    continue
-            slots = {model for prior, model in candidates if prior == key}
-            require(len(slots) == 1 and slots <= MODELS.keys() and slots.isdisjoint(found),
+            require(len(candidates) == 1, "Ambiguous review or discussion identity")
+            prior, model = next(iter(candidates))
+            if prior != key and verified_identity(path, review, prior, model, historical=True):
+                continue
+            require(prior == key and model in MODELS and model not in found,
                     "Ambiguous review or discussion identity")
-            found[slots.pop()] = "UNVERIFIED"
+            found[model] = "UNVERIFIED"
             continue
-        headings = [line for line in body.splitlines() if line.startswith(("**OpenAI · ", "**Google Vertex AI · "))]
-        slots = [m for m, role in MODELS.items() if body.startswith(prefix(key, m))
-                 or any(f" · {m}" in line and f" · {role} · " in line for line in headings)]
         require(len(slots) == 1 and slots[0] not in found, "Ambiguous review or discussion identity")
         model = slots[0]
         try:
@@ -888,7 +930,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             known.update(dict.fromkeys(keys, matches[0]))
             discussions[root] = first
             discussions[note_id] = notes[note]
-            body.append(f"<!-- shared:{root}:{note_id} -->")
+            body.append(f"<!-- shared:{root}:{note_id}:{finding['line']} -->")
             link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/{pr['number']}"
             body.append(f"[Shared finding]({link}#discussion_r{note_id})")
             continue
