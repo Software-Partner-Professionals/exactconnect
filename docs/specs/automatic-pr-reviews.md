@@ -56,6 +56,10 @@ exact path of a changed file, one space and an observation about that file.
 Maintainers verify that the observation supports the verdict. Each response
 allows 20 findings and 1,600 characters per string. On overflow, reviewers
 prioritize blockers and summarize the rest for manual review.
+If the formatted GitHub review would exceed its size budget, the script
+abbreviates manual findings and labels the summary. It keeps the verdict,
+priority, impact and location of each finding. A long path may appear as
+a prefix and the SHA-256 digest of the complete UTF-8 path.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour

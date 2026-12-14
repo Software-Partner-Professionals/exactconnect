@@ -974,6 +974,82 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertNotIn(token, self.log.getvalue())
 
+    def test_formatted_secrets_do_not_enter_packets_or_reviews(self):
+        token = "opaque" * 6
+        examples = [json.dumps({"Authorization": "Bearer " + token}),
+                    str({"Authorization": "Basic " + token}), "ya29." + token]
+        original = self.diff
+        for value in examples:
+            self.pr["body"] = "Example\n" + value
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            patch_text = FILE["patch"].replace("+d", "+" + value)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = original.replace(FILE["patch"], patch_text)
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.verify(dict(PASS, evidence="doc.md mentions " + value), {}, {"doc.md"})
+            self.files = [FILE]
+            self.diff = original
+        self.assertFalse(self.calls)
+        self.assertNotIn(token, self.log.getvalue())
+
+    def test_encoded_review_headings_do_not_reach_providers(self):
+        self.answers["gpt-6.3-astra"] = dict(FAIL)
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        heading = self.reviews[0]["body"].splitlines()[2]
+        finding = self.comments[0]["body"].splitlines()[0]
+        original = self.diff
+        for value in (heading.replace("·", "&middot;"), finding.replace("[", "&#91;").replace("]", "&#93;")):
+            self.pr["body"] = "Review again.\n" + value
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+            self.pr["body"] = "Review again."
+            patch_text = FILE["patch"].replace("+d", "+" + value)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = original.replace(FILE["patch"], patch_text)
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+            self.files = [FILE]
+            self.diff = original
+        self.assertEqual(len(self.calls), 4)
+
+    def test_clean_receipt_rejects_an_extra_inline_comment(self):
+        r.run(7)
+        first = self.reviews[0]
+        self.comments.append({"id": 1, "user": first["user"], "path": "doc.md", "side": "RIGHT",
+                              "line": 2, "original_line": 2, "body": "Unexpected finding",
+                              "pull_request_review_id": first["id"]})
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
+            self.assertEqual(r.select({}), [7])
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertIn("UNVERIFIED", self.log.getvalue())
+        self.assertEqual(len(self.calls), 4)
+
+    def test_large_manual_review_preserves_all_locations(self):
+        files = [f"file-{i}.md" for i in range(20)]
+        header = "old mode 100644\nnew mode 100755\n"
+        self.diff = "".join(f"diff --git a/{path} b/{path}\n{header}" for path in files)
+        self.files = [dict(FILE, filename=path, changes=0, additions=0, deletions=0, patch=None) for path in files]
+        self.answers = {m: dict(PASS, evidence="file-0.md has a new mode.") for m in r.MODELS}
+        findings = [dict(FINDING, path=path, side="FILE", line=0, issue="a" * 1600, fix="b" * 1600) for path in files]
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=findings, evidence="c" * 1600)
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.reviews), 4)
+        body = self.reviews[0]["body"]
+        self.assertLessEqual(len(body.encode()), 65536)
+        self.assertIn("FAIL", body)
+        self.assertIn("Manual review", body)
+        for path in files:
+            self.assertIn(path, body)
+        self.assertEqual(len(self.calls), 4)
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])

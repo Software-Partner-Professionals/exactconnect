@@ -47,7 +47,8 @@ def check_credentials(text):
     pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
-               r"\bAuthorization:\s*(?:Basic|Bearer)\s+[A-Za-z0-9._~+/-]{12,}")
+               r"\bya29\.[\w.-]{12,}|"
+               r"""\bAuthorization["']?\s*[:=]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
     identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
                   r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}""")
     # Check rendered text as well as raw input. Markdown can wrap
@@ -250,8 +251,10 @@ def check_review_history(text):
                r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
-    require(not any(re.search(pattern, text, re.IGNORECASE) for pattern in (receipt, heading, finding)),
-            "Detected a previous review in the input. Review manually.")
+    normalized = unicodedata.normalize("NFKC", html.unescape(text))
+    for value in (text, normalized):
+        require(not any(re.search(pattern, value, re.IGNORECASE) for pattern in (receipt, heading, finding)),
+                "Detected a previous review in the input. Review manually.")
 
 
 def acceptance_text(text):
@@ -606,11 +609,13 @@ def previous(path, key, head, sessions=None):
         try:
             if comments is None:
                 try:
-                    found[model] = verified_verdict(path, review, key, model, {}, sessions=sessions)
-                    continue
-                except Blocked:
                     comments = {c["id"]: c for c in pages(path + "/comments")}
-            found[model] = verified_verdict(path, review, key, model, comments, sessions=sessions)
+                except (Blocked, *REQUEST_ERRORS):
+                    # Only an independently confirmed empty review can be
+                    # verified without the PR's complete discussion list.
+                    own = list(pages(f"{path}/reviews/{review['id']}/comments"))
+                    require(not own, "Discussion lookup incomplete")
+            found[model] = verified_verdict(path, review, key, model, comments or {}, sessions=sessions)
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
     return found
@@ -709,6 +714,25 @@ def comment_anchors(path, files, lines):
     return anchors
 
 
+def manual_note(finding, compact=False):
+    path = finding["path"]
+    label = code_span(path)
+    if compact and len(label.encode()) > 512:
+        label = f"{code_span(path[:60])}… (path SHA-256 {hashlib.sha256(path.encode()).hexdigest()})"
+    if finding["side"] != "FILE":
+        label += f" {finding['side']} {finding['line']}"
+
+    def excerpt(value):
+        if not compact:
+            return plain(value)
+        # Truncate before quoting to keep Markdown and mentions inert.
+        text = " ".join(value.split())
+        return code_span(text[:120]) + ("…" if len(text) > 120 else "")
+
+    return (f"**Manual review** {label}\n\n**[{finding['priority']}] {finding['impact']}** "
+            f"{excerpt(finding['issue'])} {excerpt(finding['fix'])}")
+
+
 def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lines):
     path = f"pulls/{pr['number']}"
     base, head = revisions(pr)
@@ -722,20 +746,21 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
     comments = {}
     discussions = {}
     anchored = None
+    manual = []
     for finding in answer["findings"]:
-        text = (f"**[{finding['priority']}] {finding['impact']}** "
-                f"{plain(finding['issue'])} {plain(finding['fix'])}")
         if finding["side"] == "FILE":
-            body.append(f"**Manual review** {code_span(finding['path'])}\n\n{text}")
+            manual.append(finding)
             continue
         if anchored is None:
             anchored = comment_anchors(path, files, lines)
         location = (finding["path"], finding["side"], finding["line"])
         if location not in anchored:
             body.append("<!-- manual-anchor -->")
-            body.append(f"**Manual review** {code_span(location[0])} {location[1]} {location[2]}\n\n{text}")
+            manual.append(finding)
             continue
         keys = finding_keys(finding)
+        text = (f"**[{finding['priority']}] {finding['impact']}** "
+                f"{plain(finding['issue'])} {plain(finding['fix'])}")
         note = f"{text}\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
         require(location not in known, "Edited discussion at this location. Review manually.")
         matches = [known[k] for k in keys if k in known]
@@ -760,7 +785,11 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             continue
         comments[keys] = {"path": finding["path"], "side": finding["side"], "line": finding["line"],
                           "body": f"{note}\n\n<!-- slot:{key}:{model} -->"}
-    prose = "\n\n".join(body)
+    # Reserve room for both signatures and verify the actual size below.
+    prose = "\n\n".join(body + [manual_note(f) for f in manual])
+    if len(prose.encode()) > 64_000:
+        body.append("Manual findings are abbreviated. Verify each location before proceeding.")
+        prose = "\n\n".join(body + [manual_note(f, compact=True) for f in manual])
     identity = identity_tag(signing_key(), path, key, model, head, prose)
     prose += f"\n\n<!-- identity:{identity} -->"
     digest = receipt(path, key, model, verdict, prose, comments.values(), discussions)
@@ -768,6 +797,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
     payload = {"commit_id": head, "event": "COMMENT", "body": marker + "\n\n" + prose,
                "comments": list(comments.values())}
     check_current(pr, sdk)
+    require(len(payload["body"].encode()) <= 65_536, "Review too large. Review manually.")
     posted = github(path + "/reviews", payload)
     saved = github(f"{path}/reviews/{int(posted['id'])}")
     require(saved["state"] == "COMMENTED" and by_bot(saved)
