@@ -760,6 +760,12 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertEqual(len(self.comments), 2)
+        self.comments[1].update(body="Plain replacement", node_id="node-one")
+        node = {"id": "node-one", "body": self.comments[1]["body"], "lastEditedAt": "2026-03-01T10:00:00Z"}
+        self.lookup = {"data": {"node": node}}
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
         self.comments[1]["body"] = original
         r.run(7)
         self.assertEqual(len(self.comments), 2)
@@ -1132,8 +1138,19 @@ class ReviewTests(unittest.TestCase):
 
     def test_multiline_sensitive_values_on_both_sides_of_a_patch(self):
         token = "opaque" * 6
+        original = self.diff
         for label, value in (('"Authorization":', '"Bearer ' + token + '"'), ("Session ID:", token)):
+            self.diff, self.files = original, [FILE]
+            quoted = f"> {label}\n> {value}"
+            with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                r.plain(quoted)
+            self.pr["body"] = quoted
+            with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
             for change in (
+                f"@@ -0,0 +1,2 @@\n+> {label}\n+> {value}",
+                f"@@ -1,2 +0,0 @@\n-> {label}\n-> {value}",
                 f"@@ -0,0 +1,2 @@\n+{label}\n+{value}",
                 f"@@ -1,2 +0,0 @@\n-{label}\n-{value}",
                 f"@@ -1,2 +1,2 @@\n {label}\n-{value}\n+removed",
@@ -1612,6 +1629,32 @@ class ReviewTests(unittest.TestCase):
                 r.run(7)
         self.assertEqual(len(self.calls), 12)
         self.assertEqual(len(self.reviews), 12)
+
+    def test_short_authorization_values_stay_private(self):
+        for scheme, secret in (("Basic", base64.b64encode(b"a:short").decode()), ("Bearer", "sample")):
+            item = "Authorization: " + scheme + " " + secret
+            self.pr["body"] = "Example\n" + item
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "credential"):
+                r.plain(item)
+        self.assertFalse(self.calls)
+
+    def test_unrelated_inline_only_review(self):
+        self.reviews.append({"user": {"login": r.BOT}, "id": 1, "node_id": "node-one",
+                             "state": "COMMENTED", "commit_id": self.pr["head"]["sha"], "body": ""})
+        self.comments.append({"id": 11, "user": {"login": r.BOT}, "pull_request_review_id": 1,
+                              "body": "Unrelated note", "line": 2, "path": "doc.md", "side": "RIGHT"})
+        node = {"id": "node-one", "body": "", "lastEditedAt": None}
+        self.lookup = {"data": {"node": node}}
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 5)
+        node["lastEditedAt"] = "2026-03-01T10:00:00Z"
+        with self.assertRaisesRegex(r.Blocked, "identity"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

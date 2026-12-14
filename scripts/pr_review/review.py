@@ -121,7 +121,7 @@ def check_credentials(text, *, source=False):
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bya29\.[\w.-]{12,}|"
-               r"""\bAuthorization["']?(?:\s*\])?\s*[:=|,]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
+               r"""\bAuthorization["']?(?:\s*\])?\s*[:=|,]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]+=*""")
     # Keep the original text and link destinations in scope. Also check
     # what the reader sees when a label or value is a Markdown link.
     rendered = markdown_text(text)
@@ -133,6 +133,9 @@ def check_credentials(text, *, source=False):
 
     for value in (text, rendered, visible):
         inspect(value, source)
+    if ">" in visible:
+        # Keep newlines so wrapped labels and header values remain adjacent.
+        inspect(re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", visible), source)
     if "|" in rendered:
         # A literal escaped pipe in an earlier cell cannot shift the columns.
         table = visible_markdown(markdown_text(text.replace(r"\|", " ")))
@@ -713,13 +716,14 @@ def verified_identity(path, review, key, model, *, historical=False):
                for secret in keys)
 
 
-def unrelated_review(review):
+def unrelated_submission(review):
     # Other workflows share the bot login. A never-edited review without
     # our marker cannot be one of our submissions. Confirm by immutable node ID.
     node_id = review.get("node_id")
-    if not node_id or not review["body"] or "<!-- four-model-review:" in review["body"]:
+    if not node_id or "<!-- four-model-review:" in review["body"]:
         return False
-    query = "query($id:ID!){node(id:$id){... on PullRequestReview{id body lastEditedAt}}}"
+    query = ("query($id:ID!){node(id:$id){... on PullRequestReview{id body lastEditedAt} "
+             "... on PullRequestReviewComment{id body lastEditedAt}}}")
     result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"],
                  {"query": query, "variables": {"id": node_id}})
     require(not result.get("errors"), "Could not check review identity")
@@ -761,7 +765,7 @@ def previous(path, key, head, sessions=None):
             # Only the independent signature can establish historical identity.
             candidates = {m.groups() for c in related if not c.get("in_reply_to_id")
                           if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
-            if not current and not candidates and unrelated_review(review):
+            if not current and not candidates and unrelated_submission(review):
                 continue
             require(len(candidates) == 1, "Ambiguous review or discussion identity")
             prior, model = next(iter(candidates))
@@ -854,7 +858,8 @@ def threads(path):
                 thread[1][note] = row
                 for key in finding_keys(thread[0], marker.groups()):
                     known[key] = thread if known.get(key, thread) is thread else None
-            elif marker or "<!-- reply:" in row["body"] or "**[P" in row["body"]:
+            elif (marker or "<!-- reply:" in row["body"] or "**[P" in row["body"]
+                  or not unrelated_submission(row)):
                 first = thread[0]
                 known[first["path"], first["side"], first["line"]] = None
     return known
