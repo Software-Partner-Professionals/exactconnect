@@ -1,4 +1,4 @@
-# ExactKit licensing
+# ExactConnect licensing
 
 Copyright © 2026 SOFTWARE PARTNER SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ.
 

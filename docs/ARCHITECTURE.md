@@ -1,6 +1,6 @@
-# ExactKit — Architecture
+# ExactConnect — Architecture
 
-This document describes ExactKit's system design and technical standards. The [decision index](#current-decisions) and [working proposals](#working-proposals) record the approval status of individual designs. See the [roadmap checkpoint](ROADMAP.md#current-checkpoint) for delivery status.
+This document describes ExactConnect's system design and technical standards. The [decision index](#current-decisions) and [working proposals](#working-proposals) record the approval status of individual designs. See the [roadmap checkpoint](ROADMAP.md#current-checkpoint) for delivery status.
 
 Product vision, guiding principles and product scope are defined in [README.md](../README.md).
 
@@ -10,17 +10,17 @@ Unless explicitly marked as implemented or verified, technical examples in this 
 
 ## 1. Architecture Overview
 
-ExactKit is a collection of independent SDK modules for mobile apps.
+ExactConnect is a collection of independent SDK modules for mobile apps.
 
 It complements existing mobile application frameworks by providing reusable integrations, machine-readable capabilities, application recipes, agent instructions and verification evidence.
 
-ExactKit does not introduce a mandatory application runtime.
+ExactConnect does not introduce a mandatory application runtime.
 
 ### Architectural layers
 
 ```mermaid
 flowchart TD
-    accTitle: ExactKit architectural layers
+    accTitle: ExactConnect architectural layers
     accDescr {
         Solid arrows show how the layers work together. Dotted arrows
         connect the registry to the modules it describes and verification
@@ -67,9 +67,9 @@ Not every module requires a native implementation, a framework adapter or a reci
 - Modules must be independently usable.
 - Shared infrastructure should remain minimal.
 - Modules should use the mechanisms provided by the target framework where appropriate.
-- ExactKit should not duplicate framework responsibilities without a demonstrated need.
+- ExactConnect should not duplicate framework responsibilities without a demonstrated need.
 - Native implementations should remain reusable across frameworks where practical.
-- Local functionality should not depend on ExactKit-hosted services unless the capability explicitly requires them.
+- Local functionality should not depend on ExactConnect-hosted services unless the capability explicitly requires them.
 - Visual design must remain independent of application functionality.
 
 Use the smallest implementation that satisfies the validated requirements. Introduce modules and abstractions to meet demonstrated needs. Extend the existing architecture documentation when it can cover a change.
@@ -84,7 +84,7 @@ Framework-specific integration should be separated from reusable native and doma
 
 Additional framework adapters may be introduced after the initial architecture has been validated.
 
-ExactKit does not commit to supporting multiple frameworks from the first release.
+ExactConnect does not commit to supporting multiple frameworks from the first release.
 
 The external module packaging, registration and distribution mechanisms available in Exact must be validated through reference implementations.
 
@@ -310,7 +310,7 @@ This section describes the technical requirements supporting it.
 
 ### What this means for a library
 
-| Traditional library | ExactKit |
+| Traditional library | ExactConnect |
 | --- | --- |
 | API reference | Typed API with a machine-readable specification |
 | Tutorial | Executable recipe |
@@ -393,7 +393,7 @@ Sensitive information must not be exposed through diagnostics.
 
 ## 6. Agent Interface Standard
 
-ExactKit should support the complete integration lifecycle.
+ExactConnect should support the complete integration lifecycle.
 
 | Stage | Agent responsibility |
 | --- | --- |
@@ -429,7 +429,7 @@ Design discoverability into modules from the start. Every public module should p
 
 Maintain accurate repository descriptions and relevant GitHub topics. Keep knowledge consistent with released versions and accessible through standard tools without requiring a proprietary agent service. External indexing and recommendations are not guaranteed.
 
-Track the P0 release requirements in the [Discovery Checklist](BACKLOG.md#exactkit--discovery-checklist-p0). Future delivery channels such as Context7 and llms.txt do not block P0.
+Track the P0 release requirements in the [Discovery Checklist](BACKLOG.md#exactconnect--discovery-checklist-p0). Future delivery channels such as Context7 and llms.txt do not block P0.
 
 ### Progressive disclosure
 
@@ -463,7 +463,7 @@ See the [Recipe Standard](RECIPES.md) for behavior, contracts, examples and dist
 
 ## 8. Native and Hardware Adapter Standard
 
-ExactKit should separate reusable capability APIs from vendor-specific and platform-specific implementations where practical.
+ExactConnect should separate reusable capability APIs from vendor-specific and platform-specific implementations where practical.
 
 ### Adapter responsibilities
 
@@ -474,7 +474,7 @@ For example:
 ```text
 Application
     |
-ExactKit Printing API
+ExactConnect Printing API
     |
     +-- Zebra Adapter
     +-- Brother Adapter
@@ -628,16 +628,16 @@ Define supported versions based on actual evidence, maintenance cost and user ne
 
 ### Licensing boundaries and ownership
 
-ExactKit adopts an open-core model with modular commercialization.
+ExactConnect adopts an open-core model with modular commercialization.
 
 The following principles are accepted:
 
-1. The main [ExactKit repository](https://github.com/Software-Partner-Professionals/exactkit) is public.
-2. All ExactKit Firebase integrations will be open source and free to use, including commercial use by organizations of any size, without organization-size or revenue restrictions, under Apache-2.0.
+1. The main [ExactConnect repository](https://github.com/Software-Partner-Professionals/exactconnect) is public.
+2. All ExactConnect Firebase integrations will be open source and free to use, including commercial use by organizations of any size, without organization-size or revenue restrictions, under Apache-2.0.
 3. Separate closed-source commercial modules and products are permitted.
 4. Commercial modules may use public contracts and extend the ecosystem.
 5. Public modules must not require commercial modules.
-6. Applications must not require a connection to an ExactKit licensing server at runtime.
+6. Applications must not require a connection to an ExactConnect licensing server at runtime.
 7. External contributions are permitted.
 8. Customers retain control of their application code, subject to applicable third-party license terms.
 9. Individual modules may have different licensing terms and must explicitly declare their applicable license.
@@ -654,7 +654,7 @@ The following principles are accepted:
 | Manifests and technical specifications | Apache-2.0 |
 | Descriptive documentation and articles | CC BY 4.0 (CC-BY-4.0) |
 | Closed-source modules | Commercial license |
-| ExactKit name and logo | Separate brand usage policy |
+| ExactConnect name and logo | Separate brand usage policy |
 
 Apply the appropriate license notices and attribution to distributed assets, including third-party material. Clearly distinguish technical specifications and code examples from descriptive documentation where they coexist.
 
@@ -750,7 +750,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 | <a name="success-criteria-and-measurement"></a>[Success criteria and measurement](ENGINEERING.md#success-criteria-and-measurement) | Accepted |
 | [All six foundation areas](#foundation-decisions-complete) | Accepted |
 | [Discoverability by Design](#discoverability-by-design) as a product principle and public-module release requirement | Accepted |
-| Publish machine-readable module manifests for [P0 under OM-013](BACKLOG.md#exactkit--discovery-checklist-p0). | Accepted |
+| Publish machine-readable module manifests for [P0 under OM-013](BACKLOG.md#exactconnect--discovery-checklist-p0). | Accepted |
 | [Open core, modular commercialization and ten ownership principles](#licensing-boundaries-and-ownership) | Accepted |
 | [Licensing policy](#accepted-licensing-policy) | Accepted |
 | [Firebase-first MVP](#14-initial-reference-implementations-and-mvp-scope), with hardware deferred | Accepted |
@@ -766,7 +766,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 
 | Proposal | Status |
 | --- | --- |
-| [Module manifest format](#proposed-module-manifest) for the [P0 requirement](BACKLOG.md#exactkit--discovery-checklist-p0) | Proposed |
+| [Module manifest format](#proposed-module-manifest) for the [P0 requirement](BACKLOG.md#exactconnect--discovery-checklist-p0) | Proposed |
 | [Capability Registry](#3-capability-registry) | Proposed |
 | [Knowledge Graph derived from manifests](#4-knowledge-graph) | Proposed |
 | [Structured error and recovery contracts](#error-design) | Proposed |
@@ -777,7 +777,7 @@ Each status describes the design decision. Delivery, implementation and verifica
 ### Open questions
 
 - How are external native modules packaged and distributed in Exact?
-- Which responsibilities require a shared ExactKit core?
+- Which responsibilities require a shared ExactConnect core?
 - What is the minimum useful capability manifest?
 - What is the appropriate public API convention?
 - How should platform-specific functionality be exposed?

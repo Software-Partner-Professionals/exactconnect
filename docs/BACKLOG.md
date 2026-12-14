@@ -1,4 +1,4 @@
-# ExactKit — Product and Technical Backlog
+# ExactConnect — Product and Technical Backlog
 
 This backlog tracks approved outstanding work and future development ideas. See [ROADMAP.md](ROADMAP.md) for delivery stages and the current checkpoint. The P0 Discovery Checklist contains approved public MVP release requirements; post-MVP candidates are not delivery commitments or accepted technical designs.
 
@@ -8,7 +8,7 @@ This backlog tracks approved outstanding work and future development ideas. See 
 - Supabase, Bluetooth Low Energy (BLE) and other device integrations are planned beyond the MVP.
 - Headless recipes and agent-friendly, machine-readable knowledge remain product principles.
 
-## ExactKit — Discovery Checklist (P0)
+## ExactConnect — Discovery Checklist (P0)
 
 Accepted: Discoverability by Design. Complete these requirements before the public MVP release and apply module-level requirements incrementally.
 
@@ -44,8 +44,8 @@ Mark tasks complete only after implementation and verification. P1 delivery chan
 | OM-002 | Hardware capabilities and vendor adapters | Provisioning, OTA/DFU, diagnostics, printing, scanning, RFID, NFC, USB and other device integrations as demand warrants. |
 | OM-003 | Device simulation and digital twins | Reproduce device behavior, timeouts, disconnections, malformed responses, firmware incompatibilities and interrupted operations without requiring hardware for every test. Start with simple mocks and simulators before considering synchronized digital twins. |
 | OM-004 | Hardware verification lab | Reproducible physical tests, device and firmware compatibility records, automated regression scenarios and eventually remote hardware test execution. Simulation must not substitute for physical compatibility evidence. |
-| OM-005 | ExactKit CLI | Deterministic discovery, dependency checks, configuration, integration diagnostics and verification for developers and coding agents. |
-| OM-006 | ExactKit MCP server | Expose capability discovery, contracts, recipes, compatibility evidence and verification tools directly to agents. |
+| OM-005 | ExactConnect CLI | Deterministic discovery, dependency checks, configuration, integration diagnostics and verification for developers and coding agents. |
+| OM-006 | ExactConnect MCP server | Expose capability discovery, contracts, recipes, compatibility evidence and verification tools directly to agents. |
 | OM-007 | Shared tooling layer | CLI and MCP should use the same underlying structured data and operations, not separate implementations. Neither should be a mandatory mobile runtime dependency. |
 | OM-008 | Advanced automated SDK maintenance | Extend the initial maintenance workflow (OM-020) with broader upstream and hardware monitoring, impact analysis, automated fixes and regression verification while retaining approval boundaries. |
 | OM-009 | Additional framework adapters | Evaluate support beyond Exact once reusable implementations and demand have been demonstrated. |
@@ -56,13 +56,13 @@ Mark tasks complete only after implementation and verification. P1 delivery chan
 Illustrative CLI commands (not implemented):
 
 ```text
-exactkit search bluetooth
-exactkit inspect ble
-exactkit add firebase-auth
-exactkit doctor
-exactkit verify ble
-exactkit compatibility check
-exactkit recipe add device-onboarding
+exactconnect search bluetooth
+exactconnect inspect ble
+exactconnect add firebase-auth
+exactconnect doctor
+exactconnect verify ble
+exactconnect compatibility check
+exactconnect recipe add device-onboarding
 ```
 
 Illustrative MCP tools (not implemented):

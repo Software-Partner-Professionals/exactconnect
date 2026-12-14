@@ -1,4 +1,4 @@
-# ExactKit — Roadmap
+# ExactConnect — Roadmap
 
 The roadmap tracks delivery stages and the next actionable step. Architecture decisions live in [ARCHITECTURE.md](ARCHITECTURE.md); individual tasks live in [BACKLOG.md](BACKLOG.md).
 

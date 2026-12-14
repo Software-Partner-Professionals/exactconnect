@@ -1,6 +1,6 @@
-# ExactKit
+# ExactConnect
 
-ExactKit is a planned collection of AI-native integrations for Expo Exact. Each module will give developers and coding agents setup instructions, example code and tests they can run in their own app.
+ExactConnect is an independent project planning AI-native integrations for Expo Exact. Each module will give developers and coding agents setup instructions, example code and tests they can run in their own app.
 
 ## Project status
 
@@ -27,7 +27,7 @@ A recipe combines SDK capabilities into a feature with testable behavior. For ex
 - **Usable by people and agents.** Prioritize agent usability when designing a module while keeping it easy for developers to use. A capability manifest describes operations, requirements and limitations in a machine-readable form. A portable skill guides an agent through setup, verification and recovery. [Agent experience](docs/ARCHITECTURE.md#5-agent-experience-ax) measures whether it can complete those steps unaided.
 - **Evidence for each version.** Maintain tested examples and compatibility records as dependencies change. Hardware support requires physical device tests. Request permissions explicitly and protect user data by default.
 
-ExactKit is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.
+ExactConnect is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.
 
 ## Repository Layout
 
