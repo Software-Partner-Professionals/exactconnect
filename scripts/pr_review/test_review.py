@@ -470,7 +470,7 @@ class ReviewTests(unittest.TestCase):
     def test_invisible_evidence_cannot_pass(self):
         for value in ("\u200b", "\ufeff", "&nbsp;", "***", "\u3164"):
             with self.subTest(value=value), self.assertRaises(r.Blocked):
-                r.verify(dict(PASS, evidence=value), {})
+                r.verify(dict(PASS, evidence=f"doc.md {value}"), {}, {"doc.md"})
 
     def test_case_sensitive_remedies_remain_separate(self):
         lower = dict(FINDING, issue="port unset.", fix="Initialize port.")
@@ -521,7 +521,9 @@ class ReviewTests(unittest.TestCase):
         r.run(7)
         for _, packet in self.calls:
             self.assertEqual(json.loads(packet)["description"], "Check access.")
-        for previous in (self.reviews[0]["body"], "**Round 2 · Google Vertex AI · gemini-4-neon · Security · FAIL**",
+        provider = "Google Vertex AI"
+        for previous in (self.reviews[0]["body"], self.reviews[-1]["body"].partition("\n\n")[2],
+                         f"**Round 2 · {provider} · gemini-4-neon · Security · FAIL**",
                          "Earlier feedback\n<!-- four-model-review:v5 abc -->"):
             for field in ("title", "body"):
                 self.pr[field] = "Check access.\n" + previous
@@ -549,6 +551,7 @@ class ReviewTests(unittest.TestCase):
         path = "packages/@scope/a `b.js"
         self.files = [dict(FILE, filename=path, changes=0, additions=0, deletions=0, patch=None)]
         self.diff = f"diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n"
+        self.answers = {m: dict(PASS, evidence=f"{path} now has executable mode.") for m in r.MODELS}
         finding = dict(FINDING, side="FILE", line=0, path=path)
         self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[finding])
         for _ in range(2):
@@ -572,6 +575,89 @@ class ReviewTests(unittest.TestCase):
                 finding = dict(FINDING, **{field: value})
                 with self.subTest(field=field, value=value), self.assertRaises(r.Blocked):
                     r.verify(dict(FAIL, findings=[finding]), r.changed_lines(FILE))
+
+    def test_damaged_marker_cannot_replace_visible_failure(self):
+        self.answers["gpt-6.3-astra"] = FAIL
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.answers.clear()
+        review = self.reviews[0]
+        marker, _, visible = review["body"].partition("\n\n")
+        for damaged in (visible, marker.replace("v5", "v0") + "\n\n" + visible,
+                        marker.replace("gpt-6.3-astra", "unknown-model") + "\n\n" + visible):
+            review["body"] = damaged
+            with self.assertRaisesRegex(r.Blocked, "discussion"):
+                r.run(7)
+            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(len(self.reviews), 4)
+
+    def test_ambiguous_html_in_acceptance_requires_manual_review(self):
+        for literal in ("`<!--`", "`<!-- literal -->`", "\n```md\n<!-- test -->\n```",
+                        "\n~~~\n<!-- test -->\n~~~", "\n    <!-- test -->"):
+            self.pr["body"] = f"Check parsing. Reject {literal}\nKeep this requirement."
+            with self.subTest(literal=literal), self.assertRaisesRegex(r.Blocked, "manual"):
+                r.run(7)
+        self.assertFalse(self.calls)
+
+    def test_complete_prior_review_in_diff_blocks_requests(self):
+        r.run(7)
+        body = self.reviews[0]["body"]
+        with patch.object(r, "source_rules", return_value=body), self.assertRaisesRegex(r.Blocked, "previous review"):
+            r.run(7)
+        for copied in (body, body.partition("\n\n")[2]):
+            added = copied.splitlines()
+            change = f"@@ -0,0 +1,{len(added)} @@\n+" + "\n+".join(added)
+            self.files = [dict(FILE, patch=change, additions=len(added), deletions=0)]
+            self.diff = "diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n" + change + "\n"
+            self.pr["head"]["sha"] = "e" * 40
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_markerless_root_needs_manual_reconciliation(self):
+        suggestion = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.3-astra"] = suggestion
+        with patch.dict(os.environ, VERTEX_ACCESS_TOKEN=""), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.answers["gemini-4-neon"] = suggestion
+        self.comments[0]["body"] = self.comments[0]["body"].partition("\n\n")[0]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_receipt_format_example_is_not_a_review(self):
+        template = 'return f"<!-- four-model-review:v5 {key} {model} "'
+        self.diff = self.diff.replace("+d", "+" + template)
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + template))]
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_pass_requires_a_changed_path_and_supporting_text(self):
+        for evidence in ("PASS", "doc.md", "doc.md PASS.", "absent.md adds d after c."):
+            with self.subTest(evidence=evidence), self.assertRaises(r.Blocked):
+                r.verify(dict(PASS, evidence=evidence), r.changed_lines(FILE), {"doc.md"})
+        self.answers["gpt-6.3-astra"] = dict(PASS, evidence="PASS")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        self.answers.clear()
+        r.run(7)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_scoped_packages_are_inert_in_review_prose(self):
+        suggestion = dict(FINDING, impact="Suggestion", issue="Missing @scope/pkg.", fix="Install @scope/pkg.")
+        self.answers["gpt-6.3-astra"] = dict(PASS, evidence="doc.md uses @scope/pkg.", findings=[suggestion])
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        for body in (self.reviews[0]["body"], self.comments[0]["body"]):
+            self.assertIn("` @scope/pkg `", body)
+            self.assertNotIn("@scope", body.replace("` @scope/pkg `", ""))
+        for unsafe in ("Notify @maintainer", "Install @org/pkg using sk-" + "x" * 24):
+            with self.assertRaises(r.Blocked):
+                r.plain(unsafe)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

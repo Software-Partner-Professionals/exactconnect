@@ -39,14 +39,19 @@ another commit, verify the new comparison and repeat the trigger without edits.
 ## Operation
 
 Put the intended outcome and acceptance checks in the PR description. Leave
-previous reviews out of the title and description. The script omits HTML comments
-and stops before calling providers if the description has no visible text or if
-it detects a copied review receipt or verdict heading. It cannot recognize every
-paraphrase. Check the visible text before requesting review.
+previous reviews out of the input. The script omits standalone HTML template
+comments. Use plain text when describing HTML comment syntax. Ambiguous Markdown
+requires manual inspection. An empty description or a recognizable copied review
+receipt or verdict heading in the packet stops provider calls. The script cannot
+recognize every paraphrase. Check the visible text before requesting review.
 Reviewers should return BLOCKED if they lack context and include any confirmed
 findings. A blocked review still fails the job. The script checks the description,
 rules and diff for common credential formats before sending them. This check
 cannot detect every secret. Inspect changes before pushing or labeling a fork.
+
+For a PASS, the evidence starts with the exact path of a changed file, one space
+and an observation about that file. The script checks the path and rejects a
+verdict alone. Maintainers verify that the observation supports the verdict.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
@@ -114,8 +119,10 @@ The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews
 and reports the failure. If a discussion is unavailable, deleted or edited,
 a retry reserves the affected review, requests missing reviews and fails
-until it can verify all four passes. Ambiguous reviewer identities stop the
-retry. Inspect existing posts before retrying.
+until it can verify all four passes. A visible round and model can reserve a
+slot after receipt damage. A valid signature is required for a pass.
+Conflicting identities stop the retry. Reconcile damaged inline comments
+manually before posting at the same location.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
 [merge requirements](../ENGINEERING.md#merge-authority)
