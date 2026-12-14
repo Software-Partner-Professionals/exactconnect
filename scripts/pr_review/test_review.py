@@ -635,7 +635,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
 
     def test_pass_requires_a_changed_path_and_supporting_text(self):
-        for evidence in ("PASS", "doc.md", "doc.md PASS.", "absent.md adds d after c."):
+        for evidence in ("PASS", "doc.md", "doc.md PASS.", "absent.md adds d after c.",
+                         "doc.md PASS&nbsp;", "doc.md P&#65;SS", "doc.md P\u200bASS\u3164"):
             with self.subTest(evidence=evidence), self.assertRaises(r.Blocked):
                 r.verify(dict(PASS, evidence=evidence), r.changed_lines(FILE), {"doc.md"})
         self.answers["gpt-6.3-astra"] = dict(PASS, evidence="PASS")
@@ -658,6 +659,91 @@ class ReviewTests(unittest.TestCase):
         for unsafe in ("Notify @maintainer", "Install @org/pkg using sk-" + "x" * 24):
             with self.assertRaises(r.Blocked):
                 r.plain(unsafe)
+
+    def test_published_findings_cannot_enter_review_input(self):
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = dict(FAIL, findings=[dict(FINDING, fix="Remove c.")])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
+        for comment in self.comments:
+            self.pr["body"] = "Review the next change.\n" + comment["body"]
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+            with self.assertRaises(r.Blocked):
+                r.check_review_history(comment["body"])
+        self.assertEqual(len(self.calls), 4)
+
+    def test_response_ids_stay_out_of_packets_and_reviews(self):
+        token = "resp_" + "a1" * 24
+        self.pr["body"] = "Review the greeting. " + token
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.pr["body"] = "Review the greeting."
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + token))]
+        self.diff = self.diff.replace("+d", "+" + token)
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        with self.assertRaises(r.Blocked):
+            r.plain("Result from " + token)
+        self.assertFalse(self.calls)
+        self.assertNotIn(token, self.log.getvalue())
+
+    def test_standalone_template_after_markdown_instructions(self):
+        for command in ("Run `pytest`.", "Run the suite.\n```sh\npytest\n```", "~~~sh\npytest\n~~~"):
+            self.pr["body"] = command + "\n\n<!-- Replace with test instructions -->"
+            r.run(7)
+            self.assertEqual(json.loads(self.calls[-1][1])["description"], command)
+        self.assertEqual(len(self.calls), 12)
+
+    def test_left_findings_require_matching_pr_deletions(self):
+        self.base_tip = "f" * 40
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[dict(FINDING, side="LEFT")])
+        self.snapshot = [dict(FILE, patch=FILE["patch"].replace("-b", "-old"))]
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertFalse(self.comments)
+        self.assertIn("Manual review", self.reviews[0]["body"])
+        self.assertIn("LEFT 2", self.reviews[0]["body"])
+        self.pr["title"] += " again"
+        self.snapshot = [FILE]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(self.comments[0]["side"], "LEFT")
+
+    def test_interrupted_reply_with_damaged_marker_is_not_reposted(self):
+        suggestion = dict(FINDING, impact="Suggestion")
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[suggestion])
+        self.answers["gpt-6.2-astra"] = dict(PASS, findings=[dict(suggestion, fix="Remove c.")])
+
+        def interrupt(path, body=None):
+            if body and path.endswith("/reviews") and "gpt-6.2-astra" in body["body"]:
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=interrupt), self.assertRaises(r.Blocked):
+            r.run(7)
+        original = self.comments[1]["body"]
+        self.comments[1]["body"] = original.rpartition("\n\n")[0]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 2)
+        self.comments[1]["body"] = original
+        r.run(7)
+        self.assertEqual(len(self.comments), 2)
+
+    def test_unmatched_left_suggestion_cannot_count_as_pass(self):
+        self.snapshot = []
+        finding = dict(FINDING, side="LEFT", impact="Suggestion")
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[finding])
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertIn("MANUAL", self.log.getvalue())
+        self.assertIn("Manual review", self.reviews[0]["body"])
+        self.assertFalse(self.comments)
+        self.assertEqual(len(self.calls), 4)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
@@ -742,12 +828,18 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_reject_unsafe_or_unsupported_verdicts(self):
-        for bad in (dict(PASS, evidence=" "), dict(PASS, evidence="![x](https://bad.invalid)"),
-                    dict(PASS, verdict="FAIL"), dict(FAIL, verdict="PASS"),
-                    dict(FAIL, findings=[dict(FINDING, line=4)]), dict(PASS, extra="untrusted"),
-                    dict(FAIL, findings=[dict(FINDING, priority="P9")])):
-            with self.subTest(bad=bad), self.assertRaises(r.Blocked):
-                r.verify(bad, r.changed_lines(FILE))
+        cases = [
+            (dict(PASS, evidence=" "), "Invalid or empty evidence"),
+            (dict(PASS, evidence="doc.md ![x](https://bad.invalid)"), "Unsafe text"),
+            (dict(PASS, verdict="FAIL"), "Verdict contradicts"),
+            (dict(FAIL, verdict="PASS", evidence=PASS["evidence"]), "Verdict contradicts"),
+            (dict(FAIL, findings=[dict(FINDING, line=4)]), "outside changed lines"),
+            (dict(PASS, extra="untrusted"), "Invalid object"),
+            (dict(FAIL, findings=[dict(FINDING, priority="P9")]), "Invalid category"),
+        ]
+        for bad, reason in cases:
+            with self.subTest(bad=bad), self.assertRaisesRegex(r.Blocked, reason):
+                r.verify(bad, r.changed_lines(FILE), {"doc.md"})
 
     def test_provider_failure_not_published_or_logged(self):
         def fail(model):

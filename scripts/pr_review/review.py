@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
@@ -48,6 +49,9 @@ def check_credentials(text):
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bAuthorization:\s*(?:Basic|Bearer)\s+[A-Za-z0-9._~+/-]{12,}")
     require(not re.search(pattern, text, re.IGNORECASE), "Possible credential. Review manually.")
+    identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
+                  r"""\b(?:response|session|thread)[_-]?id["']?\s*[:=]\s*["']?[\w-]{12,}""")
+    require(not re.search(identifier, text, re.IGNORECASE), "Possible session identifier. Review manually.")
 
 
 def api(host, path, token, body=None, headers=None):
@@ -231,11 +235,13 @@ def changed_lines(file, metadata=""):
 
 
 def visible_text(text):
-    return any(c.isalnum() and c not in "\u115f\u1160\u3164\uffa0" for c in html.unescape(text))
+    decoded = unicodedata.normalize("NFKC", html.unescape(text))
+    return "".join(c for c in decoded if c.isalnum() and c not in "\u115f\u1160\u3164\uffa0")
 
 
 def check_review_history(text):
-    receipt = r"four-model-review:v\d+\s+[a-f0-9]{64}\b"
+    receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
+               r"<!--\s*(?:(?:finding|reply):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
     require(not re.search(receipt, text, re.IGNORECASE) and not re.search(heading, text, re.IGNORECASE),
             "Detected a previous review in the input. Review manually.")
@@ -247,7 +253,16 @@ def acceptance_text(text):
     require(not re.search(r"four-model-review:v\d+", text, re.IGNORECASE),
             "Remove previous reviews from PR text")
     if "<!--" in text:
-        require(not re.search(r"`|~~~", text[:text.rfind("<!--")]), "Ambiguous Markdown. Review manually.")
+        check_review_history(text)
+        # Exclude balanced code only from this ambiguity check. Never
+        # remove code from the actual acceptance text.
+        def example(match):
+            require("<!--" not in match[0], "HTML delimiter in Markdown code. Review manually.")
+            return ""
+
+        check = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*\r?$", example, text)
+        check = re.sub(r"(?<!`)(`+)[^`\n]+\1(?!`)", example, check)
+        require(not re.search(r"`|~~~", check[:check.rfind("<!--")]), "Ambiguous Markdown. Review manually.")
         text = re.sub(r"^<!--(?:(?!<!--|-->).)*-->[ \t]*\r?$", "", text, flags=re.MULTILINE | re.DOTALL)
         require("<!--" not in text, "Ambiguous HTML comment. Review manually.")
     return text.strip()
@@ -290,7 +305,7 @@ def comparison(pr, sdk):
             check_review_history(value)
     packet = json.dumps(fields, ensure_ascii=False)
     require(len(packet.encode()) <= MAX_PACKET, "Review packet exceeds budget. Review manually.")
-    return packet, lines, {file["filename"] for file in files}
+    return packet, lines, {file["filename"]: file for file in files}
 
 
 def check_current(pr, sdk):
@@ -406,7 +421,7 @@ def supporting_text(answer, files):
     path = max((name for name in files if evidence.startswith(name + " ")), key=len, default="")
     require(path, "PASS evidence must start with a changed path")
     fact = evidence[len(path):].strip()
-    require(re.sub(r"[\W_]", "", fact).upper() not in ("PASS", "FAIL", "BLOCKED"),
+    require(visible_text(fact).upper() not in ("PASS", "FAIL", "BLOCKED"),
             "A verdict is not a supporting fact")
     return f"{code_span(path)} {plain(fact)}"
 
@@ -488,7 +503,7 @@ def verified_verdict(path, review, key, model, comments, *, historical=False):
               and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
     expected = receipt(path, key, model, match[1], body, inline, comments, historical=historical)
     require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
-    return match[1]
+    return "MANUAL" if "<!-- manual-anchor -->" in body.splitlines() else match[1]
 
 
 def bot_reviews(path):
@@ -580,13 +595,14 @@ def threads(path):
         if by_bot(row) and root in by_root:
             thread = by_root[root]
             marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", row["body"])
-            if marker:
-                note = row["body"].partition("\n\n")[2]
-                valid = signed_reply(path, root, note) == row["body"]
-                if valid:
-                    thread[1][note] = row
+            note = row["body"].partition("\n\n")[2]
+            if marker and signed_reply(path, root, note) == row["body"]:
+                thread[1][note] = row
                 for key in finding_keys(thread[0], marker.groups()):
-                    known[key] = thread if valid and known.get(key, thread) is thread else None
+                    known[key] = thread if known.get(key, thread) is thread else None
+            elif marker or "<!-- reply:" in row["body"] or "**[P" in row["body"]:
+                first = thread[0]
+                known[first["path"], first["side"], first["line"]] = None
     return known
 
 
@@ -595,6 +611,16 @@ def code_span(path):
     # and preserves punctuation, even when the path contains backticks.
     fence = "`" * (1 + max(map(len, re.findall(r"`+", path)), default=0))
     return f"{fence} {path} {fence}"
+
+
+def left_anchors(path, files):
+    # GitHub anchors deletions against its PR snapshot. A newer merge base
+    # can change the old text without changing its path or line number.
+    try:
+        return {f["filename"] for f in pages(path + "/files") if f["filename"] in files
+                and all(f.get(k) == files[f["filename"]].get(k) for k in ("previous_filename", "patch"))}
+    except (Blocked, *REQUEST_ERRORS):
+        return set()
 
 
 def publish(pr, sdk, key, model, version, answer, known, files):
@@ -608,12 +634,20 @@ def publish(pr, sdk, key, model, version, answer, known, files):
         body.append(f"SDK `{sdk}`")
     comments = {}
     discussions = {}
+    anchored = None
     for finding in answer["findings"]:
         text = (f"**[{finding['priority']}] {finding['impact']}** "
                 f"{plain(finding['issue'])} {plain(finding['fix'])}")
         if finding["side"] == "FILE":
             body.append(f"**Manual review** {code_span(finding['path'])}\n\n{text}")
             continue
+        if finding["side"] == "LEFT":
+            if anchored is None:
+                anchored = left_anchors(path, files)
+            if finding["path"] not in anchored:
+                body.append("<!-- manual-anchor -->")
+                body.append(f"**Manual review** {code_span(finding['path'])} LEFT {finding['line']}\n\n{text}")
+                continue
         keys = finding_keys(finding)
         note = f"{text}\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
         location = (finding["path"], finding["side"], finding["line"])

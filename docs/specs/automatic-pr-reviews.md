@@ -43,11 +43,13 @@ previous reviews out of the input. The script omits standalone HTML template
 comments. Use plain text when describing HTML comment syntax. Ambiguous Markdown
 requires manual inspection. An empty description or a recognizable copied review
 receipt or verdict heading in the packet stops provider calls. The script cannot
-recognize every paraphrase. Check the visible text before requesting review.
+recognize every paraphrase. It checks for copied inline and reply markers before
+stripping template comments. Check the visible text before requesting review.
 Reviewers should return BLOCKED if they lack context and include any confirmed
 findings. A blocked review still fails the job. The script checks the description,
-rules and diff for common credential formats before sending them. This check
-cannot detect every secret. Inspect changes before pushing or labeling a fork.
+rules and diff for common credentials and recognizable session identifiers
+before sending them. It cannot detect every secret or unlabeled identifier.
+Inspect changes before pushing or labeling a fork.
 
 For a PASS, the evidence starts with the exact path of a changed file, one space
 and an observation about that file. The script checks the path and rejects a
@@ -106,6 +108,10 @@ incomplete patches, packets larger than 240,000 bytes, unsupported Git paths,
 file-level findings or missing context.
 File findings appear in the signed review under **Manual review** with a FAIL
 or BLOCKED verdict. Maintainers verify them and open or reuse a file discussion.
+For a deletion, the script also checks that the PR patch used for commenting
+matches the reviewed patch. If the check fails, the signed review lists the
+LEFT line under **Manual review**. The job reports MANUAL and cannot pass
+until the comparison is reconciled, even for a suggestion.
 Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A missing key blocks
 provider calls. After key rotation, verify older receipts manually and start
@@ -121,7 +127,7 @@ and reports the failure. If a discussion is unavailable, deleted or edited,
 a retry reserves the affected review, requests missing reviews and fails
 until it can verify all four passes. A visible round and model can reserve a
 slot after receipt damage. A valid signature is required for a pass.
-Conflicting identities stop the retry. Reconcile damaged inline comments
+Conflicting identities stop the retry. Reconcile damaged inline comments and replies
 manually before posting at the same location.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
