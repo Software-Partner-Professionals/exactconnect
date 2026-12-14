@@ -55,6 +55,8 @@ def check_credentials(text):
     # either the label or the value in emphasis, a link or a code span.
     rendered = unicodedata.normalize("NFKC", html.unescape(text))
     rendered = re.sub(r"[`*~\\\[\]<>]", "", rendered)
+    # Remove emphasis at word boundaries, not underscores within keys.
+    rendered = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", rendered)
     for value in (text, rendered):
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
         require(not re.search(identifier, value, re.IGNORECASE),
@@ -249,10 +251,13 @@ def visible_text(text):
 def check_review_history(text):
     receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
                r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
-    heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
+    heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]{1,256}·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
     normalized = unicodedata.normalize("NFKC", html.unescape(text))
-    for value in (text, normalized):
+    # Match visible headings across Markdown, quotes and diff prefixes.
+    wrapped = re.sub(r"(?m)^[+\- ]?(?:[ \t]*>[ \t]*)*", "", normalized)
+    wrapped = " ".join(wrapped.split())
+    for value in (text, normalized, wrapped):
         require(not any(re.search(pattern, value, re.IGNORECASE) for pattern in (receipt, heading, finding)),
                 "Detected a previous review in the input. Review manually.")
 
@@ -557,7 +562,9 @@ def identity_tag(secret, path, key, model, head, prose):
 def historical_identity(path, review, key, model):
     # This proves only which comparison the review belongs to. It cannot
     # authenticate a verdict or authorize reuse of any discussion.
-    body = review["body"].partition("\n\n")[2]
+    body = review["body"].lstrip("\r\n")
+    if body.startswith("<!-- four-model-review:"):
+        body = body.partition("\n\n")[2]
     prose, _, marker = body.rpartition("\n\n")
     match = re.fullmatch(r"<!-- identity:([a-f0-9]{64}) -->", marker)
     if not match:
@@ -595,8 +602,15 @@ def previous(path, key, head, sessions=None):
                        and c.get("pull_request_review_id") == review["id"]]
             if related and all(c.get("in_reply_to_id") for c in related):
                 continue
-            slots = {m[1] for c in related if not c.get("in_reply_to_id")
-                     if (m := re.search(rf"<!-- slot:{key}:(\S+) -->", c["body"]))}
+            # A surviving root can supply the candidate round and model.
+            # Only the independent signature can establish historical identity.
+            candidates = {m.groups() for c in related if not c.get("in_reply_to_id")
+                          if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
+            if len(candidates) == 1:
+                prior, model = next(iter(candidates))
+                if prior != key and historical_identity(path, review, prior, model):
+                    continue
+            slots = {model for prior, model in candidates if prior == key}
             require(len(slots) == 1 and slots <= MODELS.keys() and slots.isdisjoint(found),
                     "Ambiguous review or discussion identity")
             found[slots.pop()] = "UNVERIFIED"
@@ -755,7 +769,10 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             anchored = comment_anchors(path, files, lines)
         location = (finding["path"], finding["side"], finding["line"])
         if location not in anchored:
-            body.append("<!-- manual-anchor -->")
+            if "<!-- manual-anchor -->" not in body:
+                body.append("<!-- manual-anchor -->")
+                body.append("This review cannot count toward merge until the location is reconciled "
+                            "and a fresh comparison passes.")
             manual.append(finding)
             continue
         keys = finding_keys(finding)

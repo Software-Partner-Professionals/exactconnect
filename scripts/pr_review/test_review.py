@@ -308,7 +308,7 @@ class ReviewTests(unittest.TestCase):
             for slot in range(5):
                 with patch("time.time", return_value=slot * 6 * 3600):
                     numbers = r.select({})
-                self.assertLessEqual(len(numbers), 256)
+                self.assertLessEqual(len(numbers), 64)
                 seen.update(numbers)
         self.assertEqual(seen, set(range(1, 258)))
 
@@ -741,6 +741,7 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(r.Blocked):
                 r.run(7)
         self.assertIn("MANUAL", self.log.getvalue())
+        self.assertIn("cannot count toward merge until the location is reconciled", self.reviews[0]["body"])
         self.assertIn("Manual review", self.reviews[0]["body"])
         self.assertFalse(self.comments)
         self.assertEqual(len(self.calls), 4)
@@ -1049,6 +1050,54 @@ class ReviewTests(unittest.TestCase):
         for path in files:
             self.assertIn(path, body)
         self.assertEqual(len(self.calls), 4)
+
+    def test_emphasis_does_not_hide_private_material(self):
+        token = "opaque" * 6
+        original = self.diff
+        for value in ("__Authorization:__ Bearer " + token, "__Session ID:__ " + token,
+                      "_Authorization:_ Basic _" + token + "_", "__ghp_" + token + "__"):
+            self.pr["body"] = "Example\n" + value
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            patch_text = FILE["patch"].replace("+d", "+" + value)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = original.replace(FILE["patch"], patch_text)
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            with self.assertRaises(r.Blocked):
+                r.plain(value)
+            self.files = [FILE]
+            self.diff = original
+        self.assertFalse(self.calls)
+
+    def test_wrapped_heading_stays_out_of_packets(self):
+        r.run(7)
+        heading = self.reviews[0]["body"].splitlines()[2].strip("*")
+        for separator in ("\n", "\r\n", "\n> ", "\n+"):
+            wrapped = heading.replace(" · ", " ·" + separator)
+            self.pr["body"] = "Review the next change.\n" + wrapped
+            with self.assertRaisesRegex(r.Blocked, "previous review"):
+                r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_removed_receipt_and_base_advance(self):
+        self.answers["gpt-6.3-astra"] = FAIL
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.reviews[0]["body"] = self.reviews[0]["body"].partition("\n\n")[2]
+        self.answers.clear()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.base_tip = "f" * 40
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.calls), 8)
+        self.assertEqual(len(self.reviews), 8)
+        self.reviews[0]["body"] += " edited"
+        with self.assertRaisesRegex(r.Blocked, "identity"):
+            r.run(7)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
