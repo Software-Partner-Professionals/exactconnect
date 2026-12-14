@@ -51,9 +51,11 @@ rules and diff for common credentials and recognizable session identifiers
 before sending them. It cannot detect every secret or unlabeled identifier.
 Inspect changes before pushing or labeling a fork.
 
-For a PASS, the evidence starts with the exact path of a changed file, one space
-and an observation about that file. The script checks the path and rejects a
-verdict alone. Maintainers verify that the observation supports the verdict.
+Each verdict needs an explanation. For a PASS, the evidence starts with the
+exact path of a changed file, one space and an observation about that file.
+Maintainers verify that the observation supports the verdict. Each response
+allows 20 findings and 1,600 characters per string. On overflow, reviewers
+prioritize blockers and summarize the rest for manual review.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
@@ -108,10 +110,14 @@ incomplete patches, packets larger than 240,000 bytes, unsupported Git paths,
 file-level findings or missing context.
 File findings appear in the signed review under **Manual review** with a FAIL
 or BLOCKED verdict. Maintainers verify them and open or reuse a file discussion.
-For a deletion, the script also checks that the PR patch used for commenting
-matches the reviewed patch. If the check fails, the signed review lists the
-LEFT line under **Manual review**. The job reports MANUAL and cannot pass
-until the comparison is reconciled, even for a suggestion.
+
+The script checks inline locations against the PR snapshot used for commenting.
+Additions must match the reviewed line and text. Deletions also need the same
+old path and patch. If the snapshot is unavailable, retry the unposted review.
+If a location differs, the signed review lists its side and line under
+**Manual review** and keeps other valid inline findings. The job reports MANUAL
+and cannot pass until the comparison is reconciled, even for a suggestion.
+
 Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A missing key blocks
 provider calls. After key rotation, verify older receipts manually and start
@@ -125,8 +131,9 @@ The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews
 and reports the failure. If a discussion is unavailable, deleted or edited,
 a retry reserves the affected review, requests missing reviews and fails
-until it can verify all four passes. A visible round and model can reserve a
-slot after receipt damage. A valid signature is required for a pass.
+until it can verify all four passes. The visible round and model or a surviving
+inline finding can reserve a slot after receipt damage. Only a valid signature
+can establish a pass.
 Conflicting identities stop the retry. Reconcile damaged inline comments and replies
 manually before posting at the same location.
 Maintainers verify claims and reconcile differently worded duplicates or

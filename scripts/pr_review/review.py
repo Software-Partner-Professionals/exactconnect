@@ -50,7 +50,7 @@ def check_credentials(text):
                r"\bAuthorization:\s*(?:Basic|Bearer)\s+[A-Za-z0-9._~+/-]{12,}")
     require(not re.search(pattern, text, re.IGNORECASE), "Possible credential. Review manually.")
     identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
-                  r"""\b(?:response|session|thread)[_-]?id["']?\s*[:=]\s*["']?[\w-]{12,}""")
+                  r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}""")
     require(not re.search(identifier, text, re.IGNORECASE), "Possible session identifier. Review manually.")
 
 
@@ -241,7 +241,7 @@ def visible_text(text):
 
 def check_review_history(text):
     receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
-               r"<!--\s*(?:(?:finding|reply):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
+               r"<!--\s*(?:(?:finding|reply|slot):[a-f0-9]{64}\b|shared:\d+:\d+\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b"
     require(not re.search(receipt, text, re.IGNORECASE) and not re.search(heading, text, re.IGNORECASE),
             "Detected a previous review in the input. Review manually.")
@@ -254,13 +254,28 @@ def acceptance_text(text):
             "Remove previous reviews from PR text")
     if "<!--" in text:
         check_review_history(text)
-        # Exclude balanced code only from this ambiguity check. Never
-        # remove code from the actual acceptance text.
+        # Exclude balanced examples only from this ambiguity check. Track
+        # the full fence so a shorter nested delimiter cannot end it.
+        outside = []
+        fence = ""
+        for line in text.split("\n"):
+            if fence:
+                require("<!--" not in line, "HTML delimiter in Markdown code. Review manually.")
+                if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*\r?", line):
+                    fence = ""
+                continue
+            opening = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if opening:
+                require("<!--" not in line, "HTML delimiter in Markdown code. Review manually.")
+                fence = opening[1]
+            else:
+                outside.append(line)
+        check = "\n".join(outside)
+
         def example(match):
             require("<!--" not in match[0], "HTML delimiter in Markdown code. Review manually.")
             return ""
 
-        check = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*\r?$", example, text)
         check = re.sub(r"(?<!`)(`+)[^`\n]+\1(?!`)", example, check)
         require(not re.search(r"`|~~~", check[:check.rfind("<!--")]), "Ambiguous Markdown. Review manually.")
         text = re.sub(r"^<!--(?:(?!<!--|-->).)*-->[ \t]*\r?$", "", text, flags=re.MULTILINE | re.DOTALL)
@@ -321,11 +336,11 @@ def record(properties):
             "additionalProperties": False}
 
 
-STRING = {"type": "string"}
+STRING = {"type": "string", "description": "Use 1 to 1600 characters."}
 SCHEMA = record({
     "verdict": {"type": "string", "enum": ["PASS", "FAIL", "BLOCKED"]},
     "evidence": STRING,
-    "findings": {"type": "array", "items": record({
+    "findings": {"type": "array", "maxItems": 20, "items": record({
         "path": STRING, "line": {"type": "integer"},
         "side": {"type": "string", "enum": ["RIGHT", "LEFT", "FILE"]},
         "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
@@ -349,6 +364,9 @@ behavior and consequence in issue and an actionable fix. P0 is most urgent.
 For a file-level problem with no suitable changed line (such as a mode change
 or rename), set side FILE and line 0. Describe the problem in evidence and
 use BLOCKED for manual review unless a verified blocker already requires FAIL.
+Limit each string to 1600 characters and return at most 20 findings. If there
+are more, keep confirmed blockers first in priority order, summarize the overflow
+in evidence and use FAIL for blockers or BLOCKED if only suggestions remain.
 Use plain text without markup, URLs, mentions, private data or credentials."""
 
 
@@ -401,7 +419,7 @@ def validate(value, schema=SCHEMA):
         for key, child in schema["properties"].items():
             validate(value[key], child)
     elif kind == "array":
-        require(type(value) is list and len(value) <= 20, "Invalid findings")
+        require(type(value) is list and len(value) <= schema["maxItems"], "Invalid findings")
         for item in value:
             validate(item, schema["items"])
     elif kind == "integer":
@@ -414,16 +432,14 @@ def validate(value, schema=SCHEMA):
 
 def supporting_text(answer, files):
     evidence = answer["evidence"]
-    if answer["verdict"] != "PASS":
-        return plain(evidence)
-    # A real path provides a checkable reference. Maintainers still verify
-    # the factual claim before relying on a review.
+    # Maintainers verify the underlying claim. Every model needs a reason,
+    # and a pass must also cite an actual changed path.
     path = max((name for name in files if evidence.startswith(name + " ")), key=len, default="")
-    require(path, "PASS evidence must start with a changed path")
+    require(path or answer["verdict"] != "PASS", "PASS evidence must start with a changed path")
     fact = evidence[len(path):].strip()
     require(visible_text(fact).upper() not in ("PASS", "FAIL", "BLOCKED"),
             "A verdict is not a supporting fact")
-    return f"{code_span(path)} {plain(fact)}"
+    return f"{code_span(path)} {plain(fact)}" if path else plain(fact)
 
 
 def verify(answer, lines, files=()):
@@ -508,8 +524,8 @@ def verified_verdict(path, review, key, model, comments, *, historical=False):
 
 def bot_reviews(path):
     for review in pages(path + "/reviews"):
-        if (by_bot(review) and review["state"] == "COMMENTED" and review["body"]):
-            yield review
+        if by_bot(review) and review["state"] == "COMMENTED":
+            yield dict(review, body=review["body"] or "")
 
 
 def previous(path, key, head):
@@ -522,6 +538,18 @@ def previous(path, key, head):
         # The visible round survives accidental removal of a hidden receipt.
         # It can reserve a slot but can never prove a verdict.
         if key not in body and f"· Round `{key[:12]}`" not in body:
+            # A surviving root can still identify a review whose entire
+            # body was removed. It never authenticates the verdict alone.
+            if comments is None:
+                comments = {c["id"]: c for c in pages(path + "/comments")}
+            for row in comments.values():
+                if (by_bot(row) and not row.get("in_reply_to_id")
+                        and row["pull_request_review_id"] == review["id"]):
+                    slot = re.search(rf"<!-- slot:{key}:(\S+) -->", row["body"])
+                    if slot:
+                        require(slot[1] in MODELS and found.get(slot[1]) in (None, "UNVERIFIED"),
+                                "Ambiguous review or discussion identity")
+                        found[slot[1]] = "UNVERIFIED"
             continue
         headings = [line for line in body.splitlines() if line.startswith(("**OpenAI · ", "**Google Vertex AI · "))]
         slots = [m for m, role in MODELS.items() if body.startswith(prefix(key, m))
@@ -578,14 +606,15 @@ def threads(path):
     for row in comments.values():
         if not by_bot(row) or row.get("in_reply_to_id") or not row.get("line"):
             continue
-        marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", row["body"])
+        note, _, slot = row["body"].partition("\n\n<!-- slot:")
+        marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", note)
         # Missing or edited finding keys cannot safely distinguish a new
         # issue from a duplicate at this location.
         review_id = row["pull_request_review_id"]
-        if review_id in recognizable and review_id not in trusted:
+        if (slot or review_id in recognizable) and review_id not in trusted:
             known[row["path"], row["side"], row["line"]] = None
         if marker:
-            thread = (row, {row["body"]: row})
+            thread = (row, {note: row})
             for key in finding_keys(row, marker.groups()):
                 valid = review_id in trusted and key not in known
                 known[key] = thread if valid else None
@@ -613,17 +642,22 @@ def code_span(path):
     return f"{fence} {path} {fence}"
 
 
-def left_anchors(path, files):
-    # GitHub anchors deletions against its PR snapshot. A newer merge base
-    # can change the old text without changing its path or line number.
-    try:
-        return {f["filename"] for f in pages(path + "/files") if f["filename"] in files
-                and all(f.get(k) == files[f["filename"]].get(k) for k in ("previous_filename", "patch"))}
-    except (Blocked, *REQUEST_ERRORS):
-        return set()
+def comment_anchors(path, files, lines):
+    # A transport error must leave this review retryable. Only a successful
+    # snapshot lookup can establish that a coordinate needs manual review.
+    anchors = set()
+    for file in pages(path + "/files"):
+        source = files.get(file["filename"])
+        if not source or not file.get("patch"):
+            continue
+        same_old = all(file.get(k) == source.get(k) for k in ("previous_filename", "patch"))
+        for location, text in changed_lines(file).items():
+            if (location[1] == "RIGHT" or same_old) and lines.get(location) == text:
+                anchors.add(location)
+    return anchors
 
 
-def publish(pr, sdk, key, model, version, answer, known, files):
+def publish(pr, sdk, key, model, version, answer, known, files, lines):
     path = f"pulls/{pr['number']}"
     base, head = revisions(pr)
     provider = "OpenAI" if model.startswith("gpt-") else "Google Vertex AI"
@@ -641,16 +675,15 @@ def publish(pr, sdk, key, model, version, answer, known, files):
         if finding["side"] == "FILE":
             body.append(f"**Manual review** {code_span(finding['path'])}\n\n{text}")
             continue
-        if finding["side"] == "LEFT":
-            if anchored is None:
-                anchored = left_anchors(path, files)
-            if finding["path"] not in anchored:
-                body.append("<!-- manual-anchor -->")
-                body.append(f"**Manual review** {code_span(finding['path'])} LEFT {finding['line']}\n\n{text}")
-                continue
+        if anchored is None:
+            anchored = comment_anchors(path, files, lines)
+        location = (finding["path"], finding["side"], finding["line"])
+        if location not in anchored:
+            body.append("<!-- manual-anchor -->")
+            body.append(f"**Manual review** {code_span(location[0])} {location[1]} {location[2]}\n\n{text}")
+            continue
         keys = finding_keys(finding)
         note = f"{text}\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
-        location = (finding["path"], finding["side"], finding["line"])
         require(location not in known, "Edited discussion at this location. Review manually.")
         matches = [known[k] for k in keys if k in known]
         if matches:
@@ -672,8 +705,8 @@ def publish(pr, sdk, key, model, version, answer, known, files):
             link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/{pr['number']}"
             body.append(f"[Shared finding]({link}#discussion_r{note_id})")
             continue
-        comments[keys] = {"path": finding["path"], "side": finding["side"],
-                          "line": finding["line"], "body": note}
+        comments[keys] = {"path": finding["path"], "side": finding["side"], "line": finding["line"],
+                          "body": f"{note}\n\n<!-- slot:{key}:{model} -->"}
     prose = "\n\n".join(body)
     digest = receipt(path, key, model, verdict, prose, comments.values(), discussions)
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
@@ -691,7 +724,8 @@ def publish(pr, sdk, key, model, version, answer, known, files):
         for keys, expected in comments.items():
             matches = [row for row in inline if all(row.get(k) == v for k, v in expected.items())]
             require(len(matches) == 1, "Could not verify GitHub discussion")
-            thread = (matches[0], {expected["body"]: matches[0]})
+            note = expected["body"].partition("\n\n<!-- slot:")[0]
+            thread = (matches[0], {note: matches[0]})
             known.update(dict.fromkeys(keys, thread))
 
 
@@ -732,7 +766,7 @@ def run(number):
             try:
                 if known is None and any(f["side"] != "FILE" for f in answer["findings"]):
                     known = threads(path)
-                publish(pr, sdk, key, model, version, answer, known, files)
+                publish(pr, sdk, key, model, version, answer, known, files, lines)
             except (Blocked, *REQUEST_ERRORS) as error:
                 # A POST may already have succeeded. Never repeat an ambiguous
                 # write. Refresh history before the next inline submission.

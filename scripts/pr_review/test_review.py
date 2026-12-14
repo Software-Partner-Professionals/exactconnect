@@ -745,6 +745,92 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.comments)
         self.assertEqual(len(self.calls), 4)
 
+    def test_labeled_session_identifiers_stay_private(self):
+        value = "12345678-" + "1234-1234-1234-123456789abc"
+        for label in ("Session ID: ", "Thread id = ", "Response\tID: ", "session_id=", "responseId: "):
+            self.pr["body"] = "Check access. " + label + value
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.plain(self.pr["body"])
+        self.assertFalse(self.calls)
+        self.assertNotIn(value, self.log.getvalue())
+
+    def test_nested_short_fence_is_not_a_closer(self):
+        for char in ("~", "`"):
+            start = f"Example\n{char * 4}\n{char * 3}\n<!-- visible in code -->\n"
+            for end in (char * 5, ""):
+                self.pr["body"] = start + end
+                with self.assertRaisesRegex(r.Blocked, "manual"):
+                    r.run(7)
+            closed = f"Example\n{char * 4}\n{char * 3}\n{char * 5}"
+            self.assertEqual(r.acceptance_text(closed + "\n<!-- hidden -->"), closed)
+        self.assertFalse(self.calls)
+
+    def test_every_verdict_needs_a_reason(self):
+        self.answers["gpt-6.3-astra"] = dict(FAIL, evidence="FAIL")
+        self.answers["gpt-6.2-astra"] = dict(PASS, verdict="BLOCKED", evidence="BLOCKED&nbsp;")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+        self.answers["gpt-6.3-astra"] = FAIL
+        self.answers["gpt-6.2-astra"]["evidence"] = "Missing the design requirements."
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_surviving_inline_finding_reserves_damaged_review(self):
+        self.answers["gpt-6.3-astra"] = FAIL
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.answers.clear()
+        for damaged in ("Edited review without the receipt or the round.", ""):
+            self.reviews[0]["body"] = damaged
+            with self.assertRaisesRegex(r.Blocked, "discussion"):
+                r.run(7)
+            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(len(self.reviews), 4)
+
+    def test_unavailable_right_line_preserves_other_findings(self):
+        self.base_tip = "f" * 40
+        self.snapshot = [dict(FILE, additions=1, patch="@@ -1,2 +1,2 @@\n a\n-b\n+c")]
+        self.answers["gpt-6.3-astra"] = dict(FAIL, findings=[FINDING, dict(FINDING, line=3)])
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual([row["line"] for row in self.comments], [2])
+        self.assertIn("RIGHT 3", self.reviews[0]["body"])
+        self.assertIn("Manual review", self.reviews[0]["body"])
+
+    def test_snapshot_timeout_retries_only_unposted_review(self):
+        row = dict(FINDING, side="LEFT", impact="Suggestion")
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[row])
+
+        def outage(path, body=None):
+            if path.startswith("pulls/7/files?"):
+                raise TimeoutError
+            return self.github("/repos/owner/repo/" + path, body)
+        with patch.object(r, "github", side_effect=outage), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        r.run(7)
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_provider_limits_match_local_validation(self):
+        self.assertEqual(r.SCHEMA["properties"]["findings"]["maxItems"], 20)
+        self.assertIn("1600", r.STRING["description"])
+        self.assertIn("20 findings", r.BRIEF)
+        self.assertIn("1600", r.BRIEF)
+        rows = [dict(FINDING, line=i + 1) for i in range(21)]
+        r.validate(dict(FAIL, findings=rows[:20], evidence="a" * 1600))
+        with self.assertRaisesRegex(r.Blocked, "Invalid findings"):
+            r.validate(dict(FAIL, findings=rows))
+        with self.assertRaisesRegex(r.Blocked, "evidence"):
+            r.validate(dict(FAIL, evidence="a" * 1601))
+
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
             self.assertEqual(r.select(event), [7])
