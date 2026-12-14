@@ -102,6 +102,10 @@ class ReviewTests(unittest.TestCase):
                     for i, e in enumerate(self.fork_events)]
         if route.endswith("/collaborators/reviewer/permission"):
             return self.role
+        if route == "/graphql":
+            self.assertEqual(body["variables"]["id"], "node-one")
+            self.assertIn("lastEditedAt", body["query"])
+            return self.lookup
         if "/git/ref/heads/" in route:
             return {"object": {"sha": self.base_tip or self.pr["base"]["sha"]}}
         if "/compare/" in route:
@@ -1526,6 +1530,88 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
         with self.assertRaisesRegex(r.Blocked, "identifier"):
             r.check_credentials('session_id: "' + '12345678-1234-1234-1234-123456789abc"', source=True)
+
+    def test_indexed_private_assignments(self):
+        token = "opaque" * 6
+        value = "12345678-1234-" + "1234-1234-123456789abc"
+        rows = (f'headers["Authorization"] = "Bearer {token}"',
+                f"os.environ['CODEX_THREAD_ID'] = '{value}'")
+        original = self.diff
+        for item in rows:
+            self.pr["body"] = "Example\n" + item
+            with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                r.run(7)
+            self.pr["body"] = "Check access."
+            with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                r.plain(item)
+            for before in ("-b", "+d"):
+                patch_text = FILE["patch"].replace(before, before[0] + item)
+                self.files = [dict(FILE, patch=patch_text)]
+                self.diff = original.replace(FILE["patch"], patch_text)
+                with self.assertRaisesRegex(r.Blocked, "credential|identifier"):
+                    r.run(7)
+            self.diff, self.files = original, [FILE]
+        self.assertFalse(self.calls)
+
+    def test_draft_during_last_fork_lookup(self):
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        count = 0
+
+        def authorize(pr):
+            nonlocal count
+            count += 1
+            if count == 2:
+                self.pr["draft"] = True
+            return True
+
+        with patch.object(r, "maintainer_label", authorize), self.assertRaisesRegex(r.Blocked, "changed"):
+            r.run(7)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.reviews)
+
+    def test_unrelated_actions_review_and_edited_body(self):
+        review = {"user": {"login": r.BOT}, "id": 1, "node_id": "node-one", "state": "COMMENTED",
+                  "commit_id": self.pr["head"]["sha"], "body": "Unrelated CI summary"}
+        self.reviews.append(review)
+        node = {"id": review["node_id"], "body": review["body"], "lastEditedAt": None}
+        self.lookup = {"data": {"node": node}}
+        r.run(7)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 5)
+        node["lastEditedAt"] = "2026-03-01T10:00:00Z"
+        with self.assertRaisesRegex(r.Blocked, "identity"):
+            r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_variable_reference_in_typed_source(self):
+        source = "const sessionId = previousSessionId"
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source))]
+        self.diff = self.diff.replace("+d", "+" + source)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+        for _, packet in self.calls:
+            self.assertIn(source, json.loads(packet)["diff"])
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.plain(source)
+        with self.assertRaisesRegex(r.Blocked, "identifier"):
+            r.check_credentials('const sessionId = "' + 'previousSessionId"', source=True)
+
+    def test_prompt_and_schema_are_part_of_the_round(self):
+        r.run(7)
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        self.assertEqual(r.select({}), [])
+        with patch.object(r, "BRIEF", r.BRIEF + " Check input validation."):
+            self.assertEqual(r.select({}), [7])
+            r.run(7)
+            self.assertEqual(len(self.calls), 8)
+            with patch.dict(r.SCHEMA, description="Review output"):
+                self.assertEqual(r.select({}), [7])
+                r.run(7)
+                r.run(7)
+        self.assertEqual(len(self.calls), 12)
+        self.assertEqual(len(self.reviews), 12)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):

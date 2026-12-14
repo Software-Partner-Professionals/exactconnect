@@ -71,7 +71,7 @@ def private_identifier(text, source):
             continue
         return True
     # Match the end of environment variable names as well as standalone labels.
-    label = r"""(?:\b|(?<=_))((?:response|session|thread)[\s_-]*id)["']?\s*([:=|,])\s*(["']?)(?=([\w-]{12,}))"""
+    label = r"""(?:\b|(?<=_))((?:response|session|thread)[\s_-]*id)["']?(?:\s*\])?\s*([:=|,])\s*(["']?)(?=([\w-]{12,}))"""
     for match in re.finditer(label, text, re.IGNORECASE):
         # A list of names, such as a CSV header, has no value in this pair.
         if match[2] == "," and re.fullmatch(r"(?:\w+_)?(?:SESSION|THREAD|RESPONSE)_ID", match[4]):
@@ -82,12 +82,15 @@ def private_identifier(text, source):
                 and re.search(r"\bdef\s+\w+\s*\([^()]*$", text[max(0, match.start() - 512):match.start()])
                 and re.match(r"\s*[,)=\[]", text[match.end(4):])):
             continue
-        # Restrict code exceptions to assignments in the diff. Human
-        # labels and annotations never establish a callable expression.
+        # Restrict code exceptions to unquoted assignments in the diff.
         if (source and match[1].isidentifier() and match[2] == "=" and not match[3]
-                and match[4].isidentifier() and not re.fullmatch(r"[a-fA-F0-9]+", match[4])
-                and re.match(r"\(|\.[^\W\d]", text[match.end(4):])):
-            continue
+                and match[4].isidentifier() and not re.fullmatch(r"[a-fA-F0-9]+", match[4])):
+            if re.match(r"\(|\.[^\W\d]", text[match.end(4):]):
+                continue
+            prefix = text[max(0, match.start() - 32):match.start()]
+            if (re.search(r"\b(?:const|let|var|val|final)\s+$", prefix)
+                    and re.fullmatch(r"[a-z][A-Za-z_]*(?:Id|ID|_id)", match[4])):
+                continue
         return True
     return False
 
@@ -118,7 +121,7 @@ def check_credentials(text, *, source=False):
                r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{12,}|"
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bya29\.[\w.-]{12,}|"
-               r"""\bAuthorization["']?\s*[:=|,]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
+               r"""\bAuthorization["']?(?:\s*\])?\s*[:=|,]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
     # Keep the original text and link destinations in scope. Also check
     # what the reader sees when a label or value is a Markdown link.
     rendered = markdown_text(text)
@@ -268,7 +271,8 @@ def acceptance(pr):
 def round_key(pr, sdk):
     # Files and rules are immutable at these commits. PR acceptance text can change.
     inputs = [pr["number"], pr["base"]["ref"], revisions(pr), sdk,
-              *acceptance(pr), list(MODELS.items())]
+              *acceptance(pr), [(model, BRIEF.format(role=role)) for model, role in MODELS.items()],
+              SCHEMA]
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
@@ -467,8 +471,12 @@ def comparison(pr, sdk):
 
 
 def check_current(pr, sdk):
+    # Resolve potentially paginated authorization before the final snapshot.
+    require(eligible(pr), "Comparison changed. Discarding stale results.")
     current = github(f"pulls/{pr['number']}")
-    require(eligible(current) and current["base"]["ref"] == pr["base"]["ref"]
+    require(eligible(current, candidate=True)
+            and current["head"]["repo"]["id"] == pr["head"]["repo"]["id"]
+            and current["base"]["ref"] == pr["base"]["ref"]
             and revisions(live_base(current)) == revisions(pr)
             and acceptance(current) == acceptance(pr)
             and sdk_revision() == sdk, "Comparison changed. Discarding stale results.")
@@ -705,6 +713,21 @@ def verified_identity(path, review, key, model, *, historical=False):
                for secret in keys)
 
 
+def unrelated_review(review):
+    # Other workflows share the bot login. A never-edited review without
+    # our marker cannot be one of our submissions. Confirm by immutable node ID.
+    node_id = review.get("node_id")
+    if not node_id or not review["body"] or "<!-- four-model-review:" in review["body"]:
+        return False
+    query = "query($id:ID!){node(id:$id){... on PullRequestReview{id body lastEditedAt}}}"
+    result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"],
+                 {"query": query, "variables": {"id": node_id}})
+    require(not result.get("errors"), "Could not check review identity")
+    node = result["data"]["node"]
+    return (node and node["id"] == node_id and node["body"] == review["body"]
+            and node["lastEditedAt"] is None)
+
+
 def previous(path, key, head, sessions=None):
     if sessions is None:
         sessions = set()
@@ -738,6 +761,8 @@ def previous(path, key, head, sessions=None):
             # Only the independent signature can establish historical identity.
             candidates = {m.groups() for c in related if not c.get("in_reply_to_id")
                           if (m := re.search(r"<!-- slot:([a-f0-9]{64}):(\S+) -->", c["body"]))}
+            if not current and not candidates and unrelated_review(review):
+                continue
             require(len(candidates) == 1, "Ambiguous review or discussion identity")
             prior, model = next(iter(candidates))
             if prior != key and verified_identity(path, review, prior, model, historical=True):

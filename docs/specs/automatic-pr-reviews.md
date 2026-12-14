@@ -78,7 +78,8 @@ on their own.
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing
-the base, head, pinned dependency or review input starts a new round. Edits to
+the base, head, pinned dependency, rendered reviewer instructions, response
+schema or review input starts a new round. Edits to
 stripped template comments or outer whitespace leave the review input unchanged.
 
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
@@ -174,8 +175,10 @@ a retry reserves the affected review, requests missing reviews and fails
 until it can verify all four passes. The visible round and model or a surviving
 inline finding can reserve a slot after receipt damage. Only a valid signature
 can establish a pass.
-An unidentified Actions bot review on the same head stops the retry. Check
-its associated comments before requesting a replacement. Reconcile damaged
+For an unrelated Actions bot review on the same head, the script checks the
+GitHub review node, body and edit history. It skips unrelated, unedited reviews.
+An unidentified or edited submission with no usable markers stops the retry.
+Check its associated comments before requesting a replacement. Reconcile damaged
 inline comments and replies manually before posting at the same location.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
