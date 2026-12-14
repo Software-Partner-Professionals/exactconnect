@@ -70,6 +70,11 @@ skips comparisons with four verified passes. It reuses recorded verdicts and
 requests only missing reviews. After three minutes the selector stops checking
 history and sends the remaining eligible PRs to their individual jobs for
 verification. Individual PR events bypass the batch limit.
+The review job starts the missing requests with one immutable packet. It
+publishes verified answers as they arrive. Requests have a shared 11-minute
+deadline. A late provider leaves a missing slot for the next retry. Only the
+main job can write reviews, so late answers cannot post after that deadline
+on their own.
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing

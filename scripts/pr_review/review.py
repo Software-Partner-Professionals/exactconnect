@@ -12,8 +12,9 @@ import signal
 import sys
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 from urllib.parse import quote
 
 SDK = "Software-Partner-Professionals/exactconnect"
@@ -25,7 +26,9 @@ MODELS = {
 }
 BOT = "github-actions[bot]"
 MAX_PACKET = 240_000
-REQUEST_ERRORS = (OSError, http.client.HTTPException, LookupError, TypeError, ValueError, AttributeError)
+PROVIDER_BUDGET = 660
+REQUEST_ERRORS = (OSError, http.client.HTTPException, LookupError, TypeError, ValueError,
+                  AttributeError, RecursionError, OverflowError)
 
 
 class Blocked(Exception):
@@ -50,6 +53,20 @@ def markdown_text(text):
     return re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", text)
 
 
+def private_identifier(text):
+    if re.search(r"\b(?:resp_|chatcmpl-|sess_)[\w-]{12,}", text, re.IGNORECASE):
+        return True
+    label = r"""\b(?:response|session|thread)[\s_-]*id["']?\s*([:=])\s*(["']?)([\w-]{12,})"""
+    for match in re.finditer(label, text, re.IGNORECASE):
+        # Exempt only a callable or qualified name in an unquoted assignment.
+        # A UUID followed by a parenthetical annotation is still a literal.
+        if (match[1] == "=" and not match[2] and match[3].isidentifier()
+                and re.match(r"[ \t]*(?:\(|\.[^\W\d])", text[match.end():])):
+            continue
+        return True
+    return False
+
+
 def check_credentials(text):
     # Reject recognizable credential formats before transfer. Never log a match.
     pattern = (r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
@@ -57,15 +74,13 @@ def check_credentials(text):
                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
                r"\bya29\.[\w.-]{12,}|"
                r"""\bAuthorization["']?\s*[:=]\s*["']?\s*(?:Basic|Bearer)\s+["']?[A-Za-z0-9._~+/-]{12,}""")
-    identifier = (r"\b(?:resp_|chatcmpl-|sess_)[a-zA-Z0-9_-]{12,}|"
-                  r"""\b(?:response|session|thread)[\s_-]*id["']?\s*[:=]\s*["']?[\w-]{12,}(?![\w-]|[ \t]*\()""")
-    # Check rendered text as well as raw input. Markdown can wrap
-    # either the label or the value in emphasis, a link or a code span.
-    rendered = re.sub(r"[\[\]<>]", "", markdown_text(text))
-    for value in (text, rendered):
+    # Keep the original text and link destinations in scope. Also check
+    # what the reader sees when a label or value is a Markdown link.
+    rendered = markdown_text(text)
+    visible = re.sub(r"\[([^\]\n]+)\]\([^\n)]*\)", r"\1", rendered)
+    for value in (text, rendered, visible):
         require(not re.search(pattern, value, re.IGNORECASE), "Possible credential. Review manually.")
-        require(not re.search(identifier, value, re.IGNORECASE),
-                "Possible session identifier. Review manually.")
+        require(not private_identifier(value), "Possible session identifier. Review manually.")
 
 
 def api(host, path, token, body=None, headers=None):
@@ -870,6 +885,30 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             known.update(dict.fromkeys(keys, thread))
 
 
+def completed_reviews(models, packet):
+    # Workers have no publishing responsibilities. Their only output is a
+    # private queue. A stuck socket must not keep this one-shot process alive.
+    deadline = time.monotonic() + PROVIDER_BUDGET
+    results = Queue()
+
+    def request(model):
+        try:
+            result = ask(model, packet)
+        except (Blocked, *REQUEST_ERRORS) as error:
+            result = error
+        results.put((time.monotonic(), model, result))
+
+    for model in models:
+        Thread(target=request, args=(model,), daemon=True).start()
+    for _ in models:
+        try:
+            finished, model, result = results.get(timeout=max(0, deadline - time.monotonic()))
+        except Empty:
+            break
+        if finished <= deadline:
+            yield model, result
+
+
 def run(number):
     path = f"pulls/{int(number)}"
     pr = github(path)
@@ -886,25 +925,21 @@ def run(number):
     done = previous(path, key, pr["head"]["sha"], sessions)
     pending = [m for m in MODELS if m not in done]
     if pending:
-        # Collect all answers before posting. No request can see a sibling's verdict.
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = {m: pool.submit(ask, m, packet) for m in pending}
-        ready = {}
-        for model, job in jobs.items():
+        known = None
+        failed = False
+        for model, result in completed_reviews(pending, packet):
             try:
-                version, session, answer = job.result()
+                if isinstance(result, Exception):
+                    raise result
+                version, session, answer = result
                 fingerprint = session_fingerprint(key, session)
                 require(fingerprint not in sessions, "Provider reused a session")
                 sessions.add(fingerprint)
                 verify(answer, lines, files)
-                ready[model] = (version, answer, fingerprint)
-            except Blocked as error:
-                print(f"{model} unavailable: {error}")
-            except REQUEST_ERRORS as error:
-                print(f"{model} unavailable: {type(error).__name__}")
-        known = None
-        failed = False
-        for model, (version, answer, fingerprint) in ready.items():
+            except (Blocked, *REQUEST_ERRORS) as error:
+                reason = str(error) if isinstance(error, Blocked) else type(error).__name__
+                print(f"{model} unavailable: {reason}")
+                continue
             try:
                 if known is None and any(f["side"] != "FILE" for f in answer["findings"]):
                     known = threads(path)

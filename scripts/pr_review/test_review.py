@@ -44,6 +44,21 @@ class ReviewTests(unittest.TestCase):
                      "--- a/doc.md\n+++ b/doc.md\n" + FILE["patch"] + "\n")
         self.reviews, self.comments, self.calls = [], [], []
         self.failure = None
+        # The history fixtures specify which reviewer posts the root and
+        # which ones reply. Give them a fixed delivery order after running
+        # the real workers. Streaming tests opt into actual arrival order.
+        self.stream = False
+        completed = r.completed_reviews
+
+        def deliver(models, packet):
+            replies = completed(models, packet)
+            if self.stream:
+                yield from replies
+            else:
+                yield from sorted(replies, key=lambda row: models.index(row[0]))
+        delivery = patch.object(r, "completed_reviews", deliver)
+        delivery.start()
+        self.addCleanup(delivery.stop)
         self.answers = {}
         self.log = io.StringIO()
         capture = redirect_stdout(self.log)
@@ -1169,6 +1184,94 @@ class ReviewTests(unittest.TestCase):
         with (patch.object(r, "pages", return_value=candidates),
               patch.object(r, "previous", side_effect=results)):
             self.assertEqual(r.select({}), [1, 3, 4])
+
+    def test_linked_and_annotated_identifiers_are_private(self):
+        value = "12345678-" + "1234-1234-1234-123456789abc"
+        examples = (f"Session ID: {value} (previous run)", f"Session ID: [{value}](#old)",
+                    f"[Session ID](#old): {value}", f"session_id = {value} (old)")
+        original = self.diff
+        for item in examples:
+            self.pr["body"] = "Example\n" + item
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            self.pr["body"] = "Review the docs."
+            patch_text = FILE["patch"].replace("+d", "+" + item)
+            self.files = [dict(FILE, patch=patch_text)]
+            self.diff = original.replace(FILE["patch"], patch_text)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.run(7)
+            with self.assertRaisesRegex(r.Blocked, "identifier"):
+                r.plain(item)
+            self.files = [FILE]
+            self.diff = original
+        self.assertFalse(self.calls)
+
+    def test_qualified_session_reference_is_code(self):
+        source = "session_id = request_context.session_id"
+        self.files = [dict(FILE, patch=FILE["patch"].replace("+d", "+" + source))]
+        self.diff = self.diff.replace("+d", "+" + source)
+        r.run(7)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_slow_provider_cannot_hold_completed_reviews(self):
+        from threading import Event
+
+        self.stream = True
+        release, finished = Event(), Event()
+        posted_while_waiting = []
+        original = r.github
+
+        def wait_for_release(model):
+            if model == "gpt-6.3-astra":
+                release.wait(2)
+                finished.set()
+
+        def observe(path, body=None):
+            if body and path.endswith("/reviews") and not finished.is_set():
+                posted_while_waiting.append(body)
+            return original(path, body)
+
+        self.failure = wait_for_release
+        try:
+            with (patch.object(r, "PROVIDER_BUDGET", 0.2, create=True),
+                  patch.object(r, "github", side_effect=observe), self.assertRaises(r.Blocked)):
+                r.run(7)
+            self.assertEqual(len(posted_while_waiting), 3)
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
+        self.failure = None
+        r.run(7)
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_streamed_shared_finding_in_reverse_order(self):
+        from threading import Event
+
+        self.stream = True
+        release = Event()
+        original = r.github
+        self.answers["gpt-6.3-astra"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.answers["gpt-6.2-astra"] = FAIL
+
+        def wait_for_root(model):
+            if model == "gpt-6.3-astra" and not release.wait(2):
+                raise TimeoutError
+
+        def observe(path, body=None):
+            response = original(path, body)
+            if body and path.endswith("/reviews") and "gpt-6.2-astra" in body["body"]:
+                release.set()
+            return response
+
+        self.failure = wait_for_root
+        with patch.object(r, "github", side_effect=observe), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertIn("Blocking", self.comments[0]["body"])
+        self.assertIn("Suggestion", self.comments[1]["body"])
+        self.assertEqual(self.comments[1]["in_reply_to_id"], self.comments[0]["id"])
+        self.assertEqual(len(self.reviews), 4)
 
     def test_select_ready_and_backfill(self):
         for event in ({}, {"number": 7}, {"inputs": {"pr": "7"}}):
