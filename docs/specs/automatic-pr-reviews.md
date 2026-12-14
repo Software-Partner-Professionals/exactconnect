@@ -38,8 +38,11 @@ another commit, verify the new comparison and repeat the trigger without edits.
 
 ## Operation
 
-Put the intended outcome and acceptance checks in the PR description. An empty
-description or a template containing only HTML comments stops provider calls.
+Put the intended outcome and acceptance checks in the PR description. Leave
+previous reviews out of the title and description. The script omits HTML comments
+and stops before calling providers if the description has no visible text or if
+it detects a copied review receipt or verdict heading. It cannot recognize every
+paraphrase. Check the visible text before requesting review.
 Reviewers should return BLOCKED if they lack context and include any confirmed
 findings. A blocked review still fails the job. The script checks the description,
 rules and diff for common credential formats before sending them. This check
@@ -98,7 +101,7 @@ incomplete patches, packets larger than 240,000 bytes, unsupported Git paths,
 file-level findings or missing context.
 File findings appear in the signed review under **Manual review** with a FAIL
 or BLOCKED verdict. Maintainers verify them and open or reuse a file discussion.
-Retries verify an HMAC-SHA256 signature over the repository, comparison, model,
+Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A missing key blocks
 provider calls. After key rotation, verify older receipts manually and start
 a fresh comparison. A recurring finding can still match an old discussion whose
@@ -109,9 +112,10 @@ Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.
 If a post fails, it checks the comparison again, continues independent reviews
-and reports the failure. If discussions are unavailable, a retry reserves
-unverified slots, requests missing reviews and fails until it can verify all
-four passes. Inspect existing posts before retrying.
+and reports the failure. If a discussion is unavailable, deleted or edited,
+a retry reserves the affected review, requests missing reviews and fails
+until it can verify all four passes. Ambiguous reviewer identities stop the
+retry. Inspect existing posts before retrying.
 Maintainers verify claims and reconcile differently worded duplicates or
 existing discussions. Check the individual reviews and all
 [merge requirements](../ENGINEERING.md#merge-authority)

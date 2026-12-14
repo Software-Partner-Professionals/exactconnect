@@ -230,9 +230,24 @@ def changed_lines(file, metadata=""):
     return lines
 
 
+def visible_text(text):
+    return any(c.isalnum() and c not in "\u115f\u1160\u3164\uffa0" for c in html.unescape(text))
+
+
+def acceptance_text(text):
+    # Exclude template comments. A copied receipt or a visible reviewer
+    # heading needs maintainer attention before any independent review.
+    visible = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL).strip()
+    require(not re.search(r"four-model-review:v\d+", text, re.IGNORECASE)
+            and not re.search(r"(?:OpenAI|Google Vertex AI)\s*·[^\n]*·\s*(?:PASS|FAIL|BLOCKED)\b",
+                              visible, re.IGNORECASE), "Remove previous reviews from PR text")
+    return visible
+
+
 def comparison(pr, sdk):
-    description = re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.DOTALL)
-    require(description.strip(), "Add public acceptance criteria to the PR description")
+    title = acceptance_text(pr["title"])
+    description = acceptance_text(pr["body"] or "")
+    require(visible_text(description), "Add public acceptance criteria to the PR description")
     base, head = revisions(pr)
     # A PR snapshot can still describe a previous merge base. Take both the
     # file inventory and raw diff from the same immutable comparison.
@@ -258,7 +273,7 @@ def comparison(pr, sdk):
     fields = {
         "repository": os.environ["GITHUB_REPOSITORY"], "number": pr["number"],
         "base": base, "head": head, "sdk": sdk, "rules": source_rules(base, sdk),
-        "title": pr["title"], "description": pr["body"] or "", "diff": diff,
+        "title": title, "description": description, "diff": diff,
     }
     for value in fields.values():
         if isinstance(value, str):
@@ -372,9 +387,6 @@ def validate(value, schema=SCHEMA):
 
 def verify(answer, lines, files=()):
     validate(answer)
-    evidence = html.unescape(answer["evidence"])
-    require(any(c.isalnum() and c not in "\u115f\u1160\u3164\uffa0" for c in evidence),
-            "No visible supporting evidence")
     plain(answer["evidence"])
     blocking = False
     identities = set()
@@ -384,7 +396,6 @@ def verify(answer, lines, files=()):
         if finding["side"] == "FILE":
             require(finding["path"] in files and finding["line"] == 0 and answer["verdict"] != "PASS",
                     "File finding requires manual review")
-            plain(finding["path"])
         else:
             require((finding["path"], finding["side"], finding["line"]) in lines,
                     "Finding outside changed lines")
@@ -397,6 +408,7 @@ def verify(answer, lines, files=()):
 
 
 def plain(text):
+    require(visible_text(text), "No visible review text")
     check_credentials(text)
     # Quote model prose as inert Markdown. Model text never enters the runner log.
     text = " ".join(text.split())
@@ -420,7 +432,7 @@ def by_bot(row):
     return (row.get("user") or {}).get("login") == BOT
 
 
-def receipt(key, model, verdict, body, comments, discussions, *, historical=False):
+def receipt(path, key, model, verdict, body, comments, discussions, *, historical=False):
     # The bot login is shared by other workflows. Authenticate the comparison,
     # the model and all supporting comments, including replies on shared issues.
     field = "original_line" if historical else "line"
@@ -431,18 +443,18 @@ def receipt(key, model, verdict, body, comments, discussions, *, historical=Fals
         require(first and row and by_bot(first) and by_bot(row)
                 and (root == note or row.get("in_reply_to_id") == int(root)), "Missing shared discussion")
         shared.append([first["path"], first["side"], first["original_line"], first["body"], row["body"]])
-    fields = [os.environ["GITHUB_REPOSITORY"], key, model, verdict, body, inline, shared]
+    fields = [os.environ["GITHUB_REPOSITORY"], path, key, model, verdict, body, inline, shared]
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
 
 
-def verified_verdict(review, key, model, comments, *, historical=False):
+def verified_verdict(path, review, key, model, comments, *, historical=False):
     first, _, body = review["body"].partition("\n\n")
     marker = first.removeprefix(prefix(key, model))
     match = re.fullmatch(r"(PASS|FAIL|BLOCKED) ([a-f0-9]{64}) -->", marker)
     require(match, "Ambiguous review history")
     inline = [row for row in comments.values() if by_bot(row)
               and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
-    expected = receipt(key, model, match[1], body, inline, comments, historical=historical)
+    expected = receipt(path, key, model, match[1], body, inline, comments, historical=historical)
     require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
     return match[1]
 
@@ -459,25 +471,25 @@ def previous(path, key, head):
     for review in bot_reviews(path):
         if review["commit_id"] != head:
             continue
-        for model in MODELS:
+        for model, role in MODELS.items():
             if not review["body"].startswith(prefix(key, model)):
                 continue
             require(model not in found, "Ambiguous review history")
-            if comments is None:
-                # A signature over an empty discussion set proves that this
-                # review can be reconciled without the comments endpoint.
-                try:
-                    found[model] = verified_verdict(review, key, model, {})
-                    continue
-                except Blocked:
+            try:
+                if comments is None:
                     try:
-                        comments = {c["id"]: c for c in pages(path + "/comments")}
-                    except (Blocked, *REQUEST_ERRORS):
-                        # Reserve this existing slot without counting it as a pass
-                        # or preventing missing providers from returning results.
-                        found[model] = "UNVERIFIED"
+                        found[model] = verified_verdict(path, review, key, model, {})
                         continue
-            found[model] = verified_verdict(review, key, model, comments)
+                    except Blocked:
+                        comments = {c["id"]: c for c in pages(path + "/comments")}
+                found[model] = verified_verdict(path, review, key, model, comments)
+            except (Blocked, *REQUEST_ERRORS):
+                # If the header conflicts with its marker, even the identity
+                # of the posted slot is ambiguous. Never retry a guessed slot.
+                heading = review["body"].partition("\n\n")[2].partition("\n")[0]
+                require(f" · {model}" in heading and f" · {role} · " in heading,
+                        "Ambiguous review or discussion identity")
+                found[model] = "UNVERIFIED"
     return found
 
 
@@ -507,7 +519,7 @@ def threads(path):
         marker = re.match(r"<!-- four-model-review:v5 ([a-f0-9]{64}) (\S+) ", review["body"])
         if marker and marker[2] in MODELS:
             try:
-                verified_verdict(review, marker[1], marker[2], comments, historical=True)
+                verified_verdict(path, review, marker[1], marker[2], comments, historical=True)
                 trusted.add(review["id"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
@@ -537,6 +549,13 @@ def threads(path):
     return known
 
 
+def path_label(path):
+    # Git paths come from the verified diff. A code span prevents mentions
+    # and preserves punctuation, even when the path contains backticks.
+    fence = "`" * (1 + max(map(len, re.findall(r"`+", path)), default=0))
+    return f"{fence} {path} {fence}"
+
+
 def publish(pr, sdk, key, model, version, answer, known):
     path = f"pulls/{pr['number']}"
     base, head = revisions(pr)
@@ -552,7 +571,7 @@ def publish(pr, sdk, key, model, version, answer, known):
         text = (f"**[{finding['priority']}] {finding['impact']}** "
                 f"{plain(finding['issue'])} {plain(finding['fix'])}")
         if finding["side"] == "FILE":
-            body.append(f"**Manual review** {plain(finding['path'])}\n\n{text}")
+            body.append(f"**Manual review** {path_label(finding['path'])}\n\n{text}")
             continue
         keys = finding_keys(finding)
         note = f"{text}\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
@@ -579,7 +598,7 @@ def publish(pr, sdk, key, model, version, answer, known):
         comments[keys] = {"path": finding["path"], "side": finding["side"],
                           "line": finding["line"], "body": note}
     prose = "\n\n".join(body)
-    digest = receipt(key, model, verdict, prose, comments.values(), discussions)
+    digest = receipt(path, key, model, verdict, prose, comments.values(), discussions)
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
     payload = {"commit_id": head, "event": "COMMENT", "body": marker + "\n\n" + prose,
                "comments": list(comments.values())}
@@ -649,6 +668,7 @@ def run(number):
     check_current(pr, sdk)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
+    require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     require(len(done) == 4 and all(v == "PASS" for v in done.values()),
             "Four passing reviews are required. Check the PR and provider status.")
 
