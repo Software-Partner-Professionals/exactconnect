@@ -388,6 +388,20 @@ Example tasks:
 - Recover from a documented connection failure.
 - Upgrade a module across a version change.
 
+### New app, migration and discovery experiments
+
+These are proposed experiments for [OM-021](BACKLOG.md#engineering-harness-follow-up). They use the existing [measurement rules](#measurement-driven-improvement). No results or thresholds have been established.
+
+| Experiment | Task and comparison | Evidence to collect |
+| --- | --- | --- |
+| Build a new app | Start from a clean Exact app. Implement Firebase authentication with and without this SDK. In both runs, test successful sign-in, a wrong password, session restoration after restart and sign-out. | Tests passed, time to a working feature, errors, corrections, human interventions, tokens and cost per successful run. |
+| Migrate an existing app | Start from the same React Native Firebase feature in both runs. Port it to Exact with and without this SDK. Use equivalent isolated backend fixtures and the same behavior tests. | Record what passed, time and cost, reusable TypeScript kept or changed, client rewrites, and every change to backend code, data, configuration or rules. Check the [migration assumptions](ARCHITECTURE.md#react-native-firebase-migration). |
+| Discover a solution unaided | Start a fresh session in a neutral app with access to public resources. Describe the outcome without naming this SDK or suggesting a library. Try both a simple notification and a feature that must keep an existing Firebase sender. | Count discovery, selection and verified completion separately over all attempts. Record the sources consulted and why the chosen approach fits. A working solution using Exact alone can pass. |
+
+For the first two comparisons, hold the agent, tools, platform versions, test data, budget and acceptance tests constant within each pair. Repeat independently and include failures. For discovery, exclude preinstalled skills for this SDK, project instructions and prior conversation hints. Report missing observations explicitly. Choosing a package in a trial does not establish real-world adoption.
+
+For migration and notification discovery, report each result by [operating system and version](#verification-evidence). Mark untested platforms explicitly.
+
 ### Evaluation metrics
 
 Measure outcomes such as:

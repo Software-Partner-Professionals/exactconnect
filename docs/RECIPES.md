@@ -182,6 +182,8 @@ Create additional files only when they provide a clear benefit.
 | Authentication | Firebase App, Auth | Low |
 | User Profile | Auth, Firestore, Storage | Low |
 | Push Registration | Auth, Messaging | Low |
+| File Upload with progress, cancellation and retry | Storage | To assess |
+| Realtime Chat with message history, live updates and optional alerts | Auth, Firestore, optional Messaging | To assess |
 | Realtime Data Subscription | Firestore | Low |
 | Device Discovery & Connection | BLE | Medium |
 | Persistent BLE Connection | BLE | Medium |
@@ -191,6 +193,14 @@ Create additional files only when they provide a clear benefit.
 | Reliable Label Printing | Printing, Storage | High |
 
 These are candidate implementations, not available features or committed delivery milestones.
+
+For Push Registration, test an account switch on one device.
+
+1. Sign in to account A. Verify that the backend associates the device registration with A and replaces the old registration on renewal.
+2. Sign out. Before signing in again, verify on the backend that the device registration is no longer associated with A.
+3. Sign in to B and verify the new association. Send a distinct test message to each account. Within a predefined observation window, verify that the device receives B's message and never receives A's. Record both results.
+
+For a [React Native Firebase migration](ARCHITECTURE.md#react-native-firebase-migration), capture the original feature's observable behavior first. Run the same recipe checks against the Exact implementation and document any differences. A profile test, for example, can verify that the same account reads its existing avatar and cannot overwrite another user's file.
 
 ## Distribution and MVP scope
 
