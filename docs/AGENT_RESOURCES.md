@@ -1,6 +1,6 @@
 # Agent Resources
 
-Developers and coding agents can start here to integrate Open Mobile into Expo Exact apps. Repository contributors should also follow [AGENTS.md](../AGENTS.md).
+Developers and coding agents can start here to integrate ExactConnect into Expo Exact apps. Repository contributors should also follow [AGENTS.md](../AGENTS.md).
 
 ## Current status
 
@@ -14,7 +14,7 @@ The Firebase-first MVP is planned. See the [roadmap checkpoint](ROADMAP.md#curre
 | [MVP scope](ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) | Approved Firebase module priorities. |
 | [Module Standard](ARCHITECTURE.md#2-module-standard) | Module structure and public contracts. |
 | [Capability Registry](ARCHITECTURE.md#3-capability-registry) | Capability discovery and metadata. |
-| [Agent Interface Standard](ARCHITECTURE.md#6-agent-interface-standard) | How agents consume Open Mobile resources. |
+| [Agent Interface Standard](ARCHITECTURE.md#6-agent-interface-standard) | How agents consume ExactConnect resources. |
 | [Application Recipes](RECIPES.md) | Headless, reusable application features. |
 | [Verification Standard](ENGINEERING.md#verification-standard) | Tests, evidence and compatibility claims. |
 
@@ -48,7 +48,7 @@ Add links to actual resources here as they become available. Link to authoritati
 
 Discoverability by Design is an accepted product principle. Maintain English, Markdown-first, version-aware documentation with explicit prerequisites, working examples, limitations and verification evidence.
 
-The [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0) tracks the outstanding release requirements.
+The [P0 Discovery Checklist](BACKLOG.md#exactconnect--discovery-checklist-p0) tracks the outstanding release requirements.
 
 Potential delivery channels to evaluate as the documentation matures:
 

@@ -1,4 +1,4 @@
-# Open Mobile — Engineering
+# ExactConnect — Engineering
 
 Engineering policies for specifications, verification, release and the MVP harness. See [AGENTS.md](../AGENTS.md) for repository-wide instructions and [ARCHITECTURE.md](ARCHITECTURE.md) for system design, technical standards and decision status.
 
@@ -14,7 +14,7 @@ The following engineering governance principles are accepted. [AGENTS.md](../AGE
 | Knowledge Management | Preserve verified, reusable findings and resumable task state in authoritative resources. |
 | Git Workflow | Use task-scoped branches, separate worktrees for parallel work, focused PRs, Conventional Commits, CI and [independent review as required by policy](#layered-verification-and-independent-review). Follow the [merge authority rules](#merge-authority). Use a PR unless branch protections allow an [explicitly requested minor documentation edit on `main`](#documentation-gate). |
 | Self-improvement | Analyze recurring failures, add regression coverage or improve the harness; compare against baselines where practical. Changes to evaluation criteria, approval boundaries and global rules require approval. |
-| Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#open-mobile--discovery-checklist-p0). |
+| Discoverability by Design | Public modules satisfy applicable discovery requirements; see [Discoverability by Design](ARCHITECTURE.md#discoverability-by-design) and the [P0 Discovery Checklist](BACKLOG.md#exactconnect--discovery-checklist-p0). |
 | Vendor Independence | Portable instructions, open data formats, provider-independent tools and comparable evaluations. |
 
 The initial harness should be minimal, useful and progressively improved. Use discovery findings to select build tools, CI workflows, graph tooling, evaluations and automated checks during harness design. The accepted principles do not imply that these tools are already implemented.
@@ -70,7 +70,7 @@ Protect quality policies, review routing, gate configuration and evaluation crit
 
 ### Merge authority
 
-While Open Mobile has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
+While ExactConnect has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
 
 Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. As soon as a second maintainer joins, remove the GitHub exception and restore the usual approval rules. Authors and agents must then leave their own PRs for someone else to merge.
 
@@ -403,7 +403,7 @@ Measure outcomes such as:
 
 ### Comparison
 
-Where practical, compare Open Mobile integrations against equivalent tasks using alternative libraries or direct vendor documentation.
+Where practical, compare ExactConnect integrations against equivalent tasks using alternative libraries or direct vendor documentation.
 
 Comparisons should use equivalent requirements, environments and evaluation criteria.
 

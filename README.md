@@ -1,12 +1,12 @@
-# Open Mobile
+# ExactConnect
 
-Open Mobile is designing SDK modules for Expo Exact apps. The first modules will let developers and coding agents add Firebase services one at a time, starting with features such as sign-in.
+ExactConnect is an independent project planning AI-native integrations for Expo Exact. Each module will give developers and coding agents setup instructions, example code and tests they can run in their own app.
 
 ## Project status
 
 **There is no SDK to install yet.** See the [roadmap](docs/ROADMAP.md#current-checkpoint) for the current stage and [next experiment](docs/ROADMAP.md#resume-here). SDK implementation and the automated verification system are still planned. Package names, installation steps and platform compatibility are unverified.
 
-The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. The [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) lists six further Firebase integrations as P1. Bluetooth Low Energy and other device integrations are deferred until after the MVP.
+The six core modules (P0) are Firebase App, Authentication, Cloud Firestore, Cloud Storage, Cloud Messaging and Crashlytics. The [MVP scope](docs/ARCHITECTURE.md#14-initial-reference-implementations-and-mvp-scope) lists six further Firebase integrations as P1. Supabase and Bluetooth Low Energy (BLE) are planned for after the Firebase MVP.
 
 ## Documentation
 
@@ -27,7 +27,7 @@ A recipe combines SDK capabilities into a feature with testable behavior. For ex
 - **Usable by people and agents.** Prioritize agent usability when designing a module while keeping it easy for developers to use. A capability manifest describes operations, requirements and limitations in a machine-readable form. A portable skill guides an agent through setup, verification and recovery. [Agent experience](docs/ARCHITECTURE.md#5-agent-experience-ax) measures whether it can complete those steps unaided.
 - **Evidence for each version.** Maintain tested examples and compatibility records as dependencies change. Hardware support requires physical device tests. Request permissions explicitly and protect user data by default.
 
-Open Mobile is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.
+ExactConnect is designed to work within existing frameworks. Apps keep their own runtime, backend and UI. Building a new language, renderer, low-code platform, UI generator or coding agent is outside the scope.
 
 ## Repository Layout
 
