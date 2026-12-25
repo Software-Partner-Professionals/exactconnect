@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 5250a3b08cf1516cf70264b9c6222670d7871564
+          ref: 7a9202c5da88fadfe8eb0c0689eee2e083e9eab7
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Read the scheduled review queue
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 5250a3b08cf1516cf70264b9c6222670d7871564
+          ref: 7a9202c5da88fadfe8eb0c0689eee2e083e9eab7
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
