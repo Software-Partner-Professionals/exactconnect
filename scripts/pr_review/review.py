@@ -213,7 +213,11 @@ def readiness_event(pr):
             and len(edits["nodes"]) == min(1, edits["totalCount"]), "Invalid edit history")
     require(isinstance(rows, list) and len(rows) <= 1, "Invalid readiness history")
     require(all(row["id"] for row in rows + edits["nodes"]), "Missing readiness event ID")
-    return (rows, pull["lastEditedAt"], edits)
+    label = None
+    if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
+        label = maintainer_label(pr)
+        require(label is not None, "Fork authorization changed during the quiet period.")
+    return (rows, pull["lastEditedAt"], edits, label)
 
 
 def latest_label(pr):
@@ -1003,13 +1007,20 @@ def receipt(path, key, model, verdict, body, comments, discussions, *, historica
     shared = []
     for root, note, line in re.findall(r"^<!-- shared:(\d+):(\d+)(?::(\d+))? -->$", body, re.MULTILINE):
         first, row = discussions.get(int(root)), discussions.get(int(note))
-        require(first and row and by_bot(first) and by_bot(row)
+        # A verified Astra root always receives a separate signed bot reply.
+        # Its identity and contents are bound in the resulting bot receipt.
+        require(first and row and by_bot(row)
                 and (root == note or row.get("in_reply_to_id") == int(root)), "Missing shared discussion")
         # The signed marker binds the line at reuse. The original location
         # remains stable for authenticating this discussion on later heads.
         if not historical:
             require(line and first["line"] == int(line), "Shared discussion moved")
-        shared.append([first["path"], first["side"], first["original_line"], first["body"], row["body"]])
+        entry = [first["path"], first["side"], first["original_line"], first["body"], row["body"]]
+        if not by_bot(first):
+            require(root != note and first["user"]["type"] == "User" and not first.get("in_reply_to_id"),
+                    "Invalid local discussion")
+            entry.extend([first["user"]["id"], first["pull_request_review_id"], first["commit_id"]])
+        shared.append(entry)
     fields = [os.environ["GITHUB_REPOSITORY"], path, key, model, verdict, body, inline, shared]
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
 
@@ -1087,7 +1098,10 @@ def feedback_digest(key, pair, comments):
     """Match the maintainer's trusted CI log to the exact local snapshot."""
     reviews = [(model, pair[model]["id"], pair[model]["commit_id"], pair[model]["body"]) for model in MODELS]
     fields = ("id", "pull_request_review_id", "in_reply_to_id", "path", "line", "original_line", "side", "body")
-    notes = sorted(([row.get(k) for k in fields] for row in comments if by_bot(row)), key=lambda row: row[0])
+    roots = {int(i) for review in pair.values() for i in re.findall(
+        r"^<!-- shared:(\d+):", review["body"], re.MULTILINE)}
+    notes = sorted(([row.get(k) for k in fields] for row in comments if by_bot(row) or row["id"] in roots),
+                   key=lambda row: row[0])
     data = ["feedback-v1", os.environ["GITHUB_REPOSITORY"], key, reviews, notes]
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
@@ -1179,6 +1193,34 @@ def signed_reply(path, root, note):
     return f"<!-- reply:{tag} -->\n\n{note}"
 
 
+def attested_roots(path, comments):
+    """Authenticate previous local roots before matching their current locations."""
+    candidates = {c.get("pull_request_review_id") for c in comments.values()
+                  if not by_bot(c) and not c.get("in_reply_to_id") and c.get("line")
+                  and "<!-- finding:" in c.get("body", "")}
+    if not candidates:
+        return set()
+    trusted = set()
+    for review in pages(path + "/reviews"):
+        user = review.get("user") or {}
+        if (review["id"] not in candidates or user.get("type") != "User"
+                or review["state"] != "COMMENTED" or not (review["body"] or "").startswith("<!-- astra-review:v1 ")):
+            continue
+        access = github(f"collaborators/{quote(user['login'], safe='')}/permission")
+        if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
+            continue
+        require(unedited_submission(review), "Reconcile edited local discussions before posting")
+        original = [dict(c, line=c.get("original_line", c.get("line")))
+                    if c.get("pull_request_review_id") == review["id"] else c for c in comments.values()]
+        stamp = astra_stamp(review["body"].replace("\r\n", "\n"))
+        try:
+            check_astra_discussions(review, stamp, original)
+        except (Blocked, *REQUEST_ERRORS) as exc:
+            raise Blocked("Reconcile changed local discussions before posting") from exc
+        trusted.add(review["id"])
+    return trusted
+
+
 def threads(path):
     # Authenticate original locations, then match the coordinates GitHub
     # currently displays. Earlier pushes can have moved a line.
@@ -1197,9 +1239,12 @@ def threads(path):
                 trusted.add(review["id"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
+    local = attested_roots(path, comments)
     known = {}
     for row in comments.values():
-        if not by_bot(row) or row.get("in_reply_to_id") or not row.get("line"):
+        if row.get("in_reply_to_id") or not row.get("line"):
+            continue
+        if not by_bot(row) and row.get("pull_request_review_id") not in local:
             continue
         note, _, slot = row["body"].partition("\n\n<!-- slot:")
         marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", note)
@@ -1209,9 +1254,9 @@ def threads(path):
         if (slot or review_id in recognizable) and review_id not in trusted:
             known[row["path"], row["side"], row["line"]] = None
         if marker:
-            thread = (row, {note: row})
+            thread = (row, {note: row} if by_bot(row) else {})
             for key in finding_keys(row, marker.groups()):
-                valid = review_id in trusted and key not in known
+                valid = (review_id in trusted or review_id in local) and key not in known
                 known[key] = thread if valid else None
     by_root = {thread[0]["id"]: thread for thread in known.values() if thread}
     for row in comments.values():
@@ -1393,10 +1438,17 @@ def astra_comment(finding):
         comment["subject_type"] = "file"
     else:
         comment.update(side=finding["side"], line=finding["line"])
+        keys = finding_keys(finding)
+        comment["body"] += f"\n\n<!-- finding:{keys[0][-1]}:{keys[1][-1]} -->"
     return comment
 
 
-def astra_discussions(inline, shared, comments):
+def astra_stamp(body):
+    _, marker, tail = body.partition("\n<!-- astra-threads:")
+    return marker.removeprefix("\n") + tail
+
+
+def astra_discussions(inline, shared, comments, notes=()):
     """The unedited maintainer review binds both new comments and existing roots."""
     def snapshot(row):
         file_level = row.get("subject_type") == "file"
@@ -1408,10 +1460,12 @@ def astra_discussions(inline, shared, comments):
     roots = {c["id"]: c for c in comments if not c.get("in_reply_to_id")}
     require(all(i in roots for i in shared), "Missing shared Astra discussion")
     existing = [(i, roots[i].get("pull_request_review_id"), snapshot(roots[i])) for i in shared]
-    payload = [sorted(snapshot(c) for c in inline), existing]
+    require(len(notes) == len(shared) == len(set(shared)), "Invalid shared discussion mapping")
+    payload = [sorted(snapshot(c) for c in inline), existing, list(notes)]
     digest = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
     ids = ",".join(map(str, shared)) or "-"
-    return f"<!-- astra-threads:{len(inline)} {digest} {ids} -->"
+    stamp = f"<!-- astra-threads:{len(inline)} {digest} {ids} -->"
+    return "\n".join([stamp, *notes])
 
 
 def astra_body(pr, sdk, key, verdict, evidence, discussions=None):
@@ -1423,17 +1477,26 @@ def astra_body(pr, sdk, key, verdict, evidence, discussions=None):
 
 
 def check_astra_discussions(row, stamp, comments):
-    match = re.fullmatch(r"<!-- astra-threads:(\d{1,2}) ([a-f0-9]{64}) (-|[1-9]\d*(?:,[1-9]\d*)*) -->", stamp)
+    lines = stamp.split("\n")
+    match = re.fullmatch(r"<!-- astra-threads:(\d{1,2}) ([a-f0-9]{64}) (-|[1-9]\d*(?:,[1-9]\d*)*) -->", lines[0])
     require(match, "Missing Astra discussion evidence")
     shared = [] if match[3] == "-" else [int(i) for i in match[3].split(",")]
     inline = [c for c in comments if c.get("pull_request_review_id") == row["id"]
               and not c.get("in_reply_to_id")]
-    require(0 < len(inline) + len(shared) or " FAIL -->" not in row["body"].splitlines()[0],
-            "Missing blocking Astra discussion")
+    blocking = any(re.match(r"^\*\*\[P[0-3]\] Blocking\*\* ", c["body"]) for c in inline)
+    blocking |= any(re.match(r"^\[Shared finding\]\(#discussion_r\d+\) \*\*\[P[0-3]\] Blocking\*\* ", note)
+                    for note in lines[1:])
+    first = row["body"].splitlines()[0]
+    require(" BLOCKED -->" in first or (" FAIL -->" in first) == blocking,
+            "Astra discussion severity contradicts verdict")
     require(len(inline) + len(shared) <= 20 and all(
         c["user"]["id"] == row["user"]["id"] and c["commit_id"] == row["commit_id"]
         and c["id"] not in shared for c in inline), "Unexpected Astra discussion")
-    require(stamp == astra_discussions(inline, shared, comments), "Missing or changed Astra discussion")
+    notes = lines[1:]
+    require(stamp == astra_discussions(inline, shared, comments, notes), "Missing or changed Astra discussion")
+    for root, text in zip(shared, notes):
+        require(text.startswith(f"[Shared finding](#discussion_r{root}) **[P"),
+                "Invalid shared discussion link")
 
 
 def astra_review(pr, sdk, key, files, comments=None):
@@ -1467,7 +1530,7 @@ def astra_review(pr, sdk, key, files, comments=None):
         require(verdict in ("PASS", "FAIL", "BLOCKED") and line == marker + verdict + " -->",
                 "Invalid local review marker")
         evidence = prose.partition("\n\n")[2].rpartition("\n\n")[0]
-        stamp = body.rpartition("\n")[2]
+        stamp = astra_stamp(body)
         require(len(evidence.splitlines()) == 1 and body == astra_body(pr, sdk, key, verdict, evidence, stamp)
                 and unedited_submission(row), "Check the local Astra review and pins")
         # astra-note formats the cited path as a Markdown code span. Verify it
@@ -1541,21 +1604,45 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
             require(isinstance(refs, dict) and all(
                 i in {str(n + 1) for n in range(len(findings))} and type(v) is int and v > 0
                 for i, v in refs.items()), "Invalid shared discussion mapping")
-            inline, shared = [], []
+            inline, shared, notes = [], [], []
+            anchors = (comment_anchors(path, files, lines)
+                       if any(f["side"] != "FILE" for f in findings) else set())
+            roots = list(pages(path + "/comments")) if refs else []
+            indexed = {c["id"]: c for c in roots if not c.get("in_reply_to_id")}
             for n, finding in enumerate(findings, 1):
+                location = (finding["path"], finding["side"], finding["line"])
+                require(finding["side"] == "FILE" or location in anchors, "Check the Astra comment anchor")
+                comment = astra_comment(finding)
                 if str(n) in refs:
-                    shared.append(refs[str(n)])
+                    root = refs[str(n)]
+                    existing = indexed.get(root)
+                    require(existing and existing["path"] == finding["path"]
+                            and ((existing.get("subject_type") == "file" and finding["side"] == "FILE")
+                                 or (existing.get("subject_type") != "file" and finding["side"] != "FILE"
+                                     and existing.get("line") == finding["line"]
+                                     and existing.get("side") == finding["side"])),
+                            "Wrong shared discussion location")
+                    shared.append(root)
+                    text = comment["body"].partition("\n\n")[0]
+                    notes.append(f"[Shared finding](#discussion_r{root}) {text}")
                 else:
-                    inline.append(astra_comment(finding))
-            roots = list(pages(path + "/comments")) if shared else []
-            stamp = astra_discussions(inline, shared, roots)
+                    inline.append(comment)
+            stamp = astra_discussions(inline, shared, roots, notes)
             body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files), stamp)
-            result = {"commit_id": pr["head"]["sha"], "body": body, "findings": findings,
-                      "comments": inline, "shared": refs}
+            require(len(body.encode()) <= 65_536, "Astra review too large. Reconcile manually.")
+            result = {"commit_id": pr["head"]["sha"], "body": body, "findings": findings, "shared": refs}
+            if any(note.get("subject_type") == "file" for note in inline):
+                # REST cannot attach file comments to a review. All threads
+                # must belong to the same pending GraphQL review.
+                result["threads"] = [
+                    {"path": note["path"], "body": note["body"], "subjectType": "FILE"}
+                    if note.get("subject_type") == "file" else dict(note, subjectType="LINE")
+                    for note in inline]
+            else:
+                result["comments"] = inline
     else:
         require(astra, "Wait for a complete independent Astra review")
-        require(all("<!-- manual-anchor -->" not in row["body"].splitlines() for row in pair.values()),
-                "Resolve blocked reviews before preparing a fix")
+        manual = [model for model, row in pair.items() if "<!-- manual-anchor -->" in row["body"].splitlines()]
         verdicts[ASTRA] = verdict
         # Only the trusted workflow can authenticate receipts. The maintainer
         # must take this digest from its log, never from PR content.
@@ -1563,7 +1650,8 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
         result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
                   "ci_evidence_matches": matches,
-                  "blocked": not matches or "BLOCKED" in verdicts.values(),
+                  "manual_anchors": manual,
+                  "blocked": bool(manual) or not matches or "BLOCKED" in verdicts.values(),
                   "reviews": {model: {"id": row["id"], "body": row["body"], "verdict": verdicts[model]}
                               for model, row in {**pair, ASTRA: astra}.items()},
                   "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",

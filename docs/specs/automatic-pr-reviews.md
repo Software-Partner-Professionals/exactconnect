@@ -16,9 +16,34 @@ Codex. Its verdict is independent of the session implementing the changes.
 Follow the [three-review merge requirements](../ENGINEERING.md#layered-verification-and-independent-review).
 The workflow cannot approve, merge, or push changes.
 
+## Activation
+
+Deploy on `main` with ordinary PR triggers and scans enabled. The first
+eligible PR can serve as the live test. Merging this workflow alone never
+reduces the number of required reviewers. Until a maintainer verifies the
+hosted loop and explicitly records activation for this repository on the
+rollout PR, require four passing reviews, including GPT-6.2 Astra. Treat a
+missing or ambiguous activation record as an unverified rollout.
+
+1. Check the protected environment, hosted identity, script pins and the
+   actual base, head and SDK revision. Verify both signed Gemini reviews,
+   their discussions and the original local Astra COMMENT. Check a successful
+   three-pass run and reconcile the same comparison again without new jobs.
+2. Keep the four-review rule for any pre-activation integration or repair.
+   Use the same packet for all four reviewers. When both signed reviews are
+   available, give GPT-6.2 the identical comparison in a separate read-only
+   session. If the hosted workflow cannot start, confirm there are no open
+   claims or requests for the repair comparison before using the
+   [bootstrap procedure](#manual-review-for-unsupported-comparisons).
+   Never replace uncertain work. Investigate it first.
+3. On the rollout PR, a maintainer records the verified run, pins and review
+   links and explicitly activates the three-review requirement for future
+   comparisons on `main`. Review the evidence independently before relying
+   on that decision. A later outage does not reinstate manual substitution.
+
 ## Review loop
 
-Automation covers PRs targeting `main` only. Drafts wait. CI reuses work for the same comparison. On new input it waits
+The following loop describes the activated policy for PRs targeting `main` only. Drafts wait. CI reuses work for the same comparison. On new input it waits
 five minutes, then starts both Gemini jobs together. After three automatic
 rounds, a maintainer decides whether to fund another. An isolated local
 Astra reviewer sees the same input without the Gemini feedback. A separate
@@ -84,7 +109,8 @@ flowchart TD
 
 Run the offline tests for eligibility, timing, round reservations, retries,
 model identity, signed reviews and stale answers. Check both workflow pins.
-After deployment, keep a test PR in draft, mark it ready and push twice within
+Use the first real scan for hosted verification. For a separately authorized
+exercise, keep a test PR in draft, mark it ready and push twice within
 five minutes. Verify no earlier job was submitted. Check the two Batch jobs,
 the local Astra review and all three COMMENT reviews. Repeat the same event.
 Exercise the three-round stop and authorize just the fourth comparison.
@@ -134,7 +160,8 @@ For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
 model call. The runner compares the PR edit history and the latest relevant timeline event at both
 ends of the wait and again before submission. This catches restored descriptions,
-title changes, retargeting, draft cycles and force pushes between polls. The per-PR concurrency group
+title changes, retargeting, draft cycles and force pushes between polls.
+For forks, the authorizing label application must also remain unchanged. The per-PR concurrency group
 keeps the latest waiting job. The runner checks eligibility again after
 writing each submission claim. A failed check leaves the claim in place
 for manual reconciliation without sending a paid request.
@@ -175,11 +202,10 @@ comments or outer whitespace leave the review input unchanged.
 
 ### Manual review for unsupported comparisons
 
-Use this procedure to bootstrap adoption on a branch that still requires
-four manual reviews. Skip `astra-input`, `astra-note` and `collect` during
+Use this procedure before activation under the four-review rule. Skip `astra-input`, `astra-note` and `collect` during
 bootstrap. They require an automated packet and both bot reviews.
 
-After adoption on `main`, manual inspection can inform triage. It cannot
+After activation on `main`, manual inspection can inform triage. It cannot
 replace the two signed Gemini reviews. Split an unsupported comparison
 into independently reviewable PRs or keep it blocked. Restore a missing
 workflow before resuming automation. Other target branches retain their
@@ -300,14 +326,33 @@ the command fails, the output changes or the earlier session cannot be
 verified. This rechecks the PR state, fork authorization and full comparison
 after triage. For example, switching to draft or pushing another head after
 the first note must prevent the second note. Submit one COMMENT on the
-given commit using the freshly generated `body` and `comments` unchanged.
+given commit with the fresh `body` unchanged.
+
+- For `comments`, use the [REST review endpoint](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
+  with the returned comments and commit ID.
+- For `threads`, use [GitHub GraphQL](https://docs.github.com/en/graphql/reference/mutations#addpullrequestreviewthread)
+  for the whole review. Check for an existing pending review first. Create one
+  with `addPullRequestReview` on this PR and the returned commit as `commitOID`,
+  omitting the event. Use `addPullRequestReviewThread` with that pending
+  `pullRequestReviewId` and each generated thread, including `subjectType`
+  FILE or LINE. Verify the draft threads, rerun `astra-note` and compare
+  the output. Submit that review once with `submitPullRequestReview`,
+  the generated body and event COMMENT. Reconcile any interrupted draft
+  before retrying. Do not post separate file comments.
+
+
 Check that each finding has its own new comment or an existing discussion.
+For line comments the helper checks the GitHub commenting snapshot, including
+the original deletion patch. A mismatched location stops note generation.
+Reconcile the diff before publishing.
 
 For shared findings, supply the same optional second file argument to both
 `astra-note` runs. It maps one-based finding numbers to existing root comment
 IDs on the PR. For example, `{"2": 12345}` reuses comment 12345 for the second
-finding. Check that the existing issue and remedy cover the finding before
-using the mapping. The note records the root IDs and a digest of those roots
+finding. Use a distinct root at the same path, side and line for each
+mapping. File findings require a file root. Check the issue and remedy
+yourself. The note links to each existing thread and displays Astra’s own
+priority, impact, issue and remedy, including escalations. The note records the root IDs and a digest of those roots
 and the generated comments. CI and `collect` recheck that evidence. Missing,
 moved or edited discussions require reconciliation. A specialist using the
 same model posts a separate review with a distinct role. Reserve the primary
@@ -346,6 +391,9 @@ missing discussion or changed receipt cannot unlock the preview with the
 previous evidence. Require `ci_evidence_matches` and check the original
 reviews and discussions again before acting. A scheduled job runs on
 the default branch. It does not publish a required check on the PR head.
+If a Gemini location needs manual reconciliation, `collect` retains all
+available reviews and comments for triage. The `manual_anchors` list names
+the affected models and `blocked` remains true.
 
 Only the implementation session reads this untrusted feedback. A complete
 set can include a BLOCKED verdict and retained findings. If `blocked` is true,
@@ -355,7 +403,11 @@ three reviews, current threads and human comments on GitHub. Resolve
 duplicates and verify each proposed fix against the source. Run the affected
 checks, make one commit with the confirmed fixes and push once to the same
 PR branch. Recheck the head immediately before pushing. If nothing needs
-changing, explain the disposition and leave the branch unchanged. Never
+changing, explain the disposition and leave the branch unchanged. A disputed
+FAIL or BLOCKED still blocks merge. Ask an independent reviewer or a maintainer
+to assess the evidence. A genuine clarification of the acceptance criteria
+or a correction to the change starts a fresh comparison under the same spending
+limits. Without a substantive change, retain the original result. Never
 use a second model call to recover a missing GitHub post without checking
 the original job and submission.
 
@@ -385,7 +437,9 @@ Generate a separate random key of at least
 32 bytes per repository. Both jobs use the environment without creating a deployment.
 The [caller](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
 maps all six names explicitly, including secrets held only in the environment.
-The protected jobs resolve the values. Leave the previous key unset outside
+GitHub requires the caller to pass each name even if the caller job cannot
+read the value. The protected jobs resolve the environment values, which
+take precedence over repository secrets of the same name. Leave the previous key unset outside
 rotation. The selector stops on an empty active key or bucket.
 Verify that the OIDC subject for the environment matches the federation policy.
 
@@ -478,6 +532,8 @@ discard it. Push a new head when earlier signatures cannot be identified.
 Reconcile recurring findings on unverified discussions manually.
 
 At the same location, matching issue text or a matching remedy reuses the thread.
+Gemini can reuse a previous verified Astra root by posting a signed reply.
+The helper checks the original maintainer review and its bound comments first.
 Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.
