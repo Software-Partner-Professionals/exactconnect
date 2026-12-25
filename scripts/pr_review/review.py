@@ -179,7 +179,7 @@ def github(path, body=None):
                os.environ["GH_TOKEN"], body)
 
 
-def discovery_start():
+def discovery_start(slot):
     # Use the open PR count only as a scheduling hint. Even a stale count
     # cannot truncate the REST listing, which wraps back to its first page.
     query = """query($owner:String!, $repo:String!) {
@@ -191,14 +191,13 @@ def discovery_start():
         result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"], {"query": query, "variables": variables})
         count = result["data"]["repository"]["pullRequests"]["totalCount"]
         require(type(count) is int and count >= 0, "Invalid open PR count")
-        return 1 + int(time.time() // 21600) % max(1, (count + 99) // 100)
+        visits, page = divmod(slot, max(1, (count + 99) // 100))
+        return page + 1, visits
     except (Blocked, *REQUEST_ERRORS):
-        return 1
+        return 1, slot
 
 
-def pages(path):
-    scheduled = path == "pulls" and os.environ.get("GITHUB_EVENT_NAME") == "schedule"
-    start = discovery_start() if scheduled else 1
+def pages(path, start=1):
     # All review histories still require complete pagination from page one.
     page = start
     for _ in range(100):
@@ -340,10 +339,11 @@ def outstanding():
             return {identity for identity, _ in started - finished}
 
 
-def scan_candidates(ready, *, prioritize=True):
+def scan_candidates(ready, *, prioritize=True, slot=None):
     # Look up submitted work before rotating ordinary backfill. The matrix
     # remains bounded even if an entire page of jobs needs reconciliation.
-    slot = int(time.time() // 21600)
+    if slot is None:
+        slot = int(time.time() // 21600)
     if len(ready) < 2:
         return ready
     queued, rest = [], []
@@ -390,13 +390,20 @@ def select(event):
     # either GitHub pagination or the queue lookup outlives the budget.
     ready = {}
     pending = None
+    slot = int(time.time() // 21600)
+    start, turn = 1, slot
     original = signal.signal(signal.SIGALRM, expire_scan)
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
-        for pr in pages("pulls"):
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+            start, turn = discovery_start(slot)
+        for pr in pages("pulls", start):
             if eligible(pr, candidate=True):
                 ready[pr["number"]] = pr
-        candidates = scan_candidates([ready[n] for n in sorted(ready)])
+        # A complete listing rotates every scan. Partial listings advance
+        # on each visit to their starting page, independent of page count.
+        turn = slot
+        candidates = scan_candidates([ready[n] for n in sorted(ready)], slot=slot)
         pending = {pr["number"] for pr in candidates}
         if not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
             return sorted(pending)
@@ -425,7 +432,7 @@ def select(event):
     if pending is None:
         require(ready, "Discovery incomplete. Retry the scan.")
         print("::warning::Discovery incomplete. Dispatch any missing urgent PRs individually.")
-        candidates = scan_candidates([ready[n] for n in sorted(ready)], prioritize=False)
+        candidates = scan_candidates([ready[n] for n in sorted(ready)], prioritize=False, slot=turn)
         return [pr["number"] for pr in candidates]
     return [pr["number"] for pr in candidates if pr["number"] in pending]
 
@@ -671,7 +678,7 @@ def comparison(pr, sdk):
     return packet, lines, {file["filename"]: file for file in files}
 
 
-def check_current(pr, sdk, key):
+def check_current(pr, sdk, key, *, readiness=None):
     # Equal commits need not imply the same diff context. Rebuild the packet
     # before the last authorization and ref checks, which may themselves fail.
     snapshot = live_base(github(f"pulls/{pr['number']}"))
@@ -679,12 +686,15 @@ def check_current(pr, sdk, key):
             "Comparison changed. Discarding stale results.")
     packet, _, _ = comparison(snapshot, sdk)
     require(round_key(snapshot, sdk, packet) == key, "Comparison changed. Discarding stale results.")
+    if readiness is not None:
+        require(readiness_event(pr) == readiness, "Readiness changed during the comparison check.")
     # A replacement label must not inherit the original actor's permission.
     # Finish both paginated lookups before reading the final PR snapshot.
     if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
         event_id = maintainer_label(pr)
         refreshed = github(f"pulls/{pr['number']}")
-        require(event_id is not None and eligible(refreshed, candidate=True)
+        require(event_id is not None and (readiness is None or event_id == readiness[-1])
+                and eligible(refreshed, candidate=True)
                 and (event := latest_label(refreshed)) and event["id"] == event_id,
                 "Fork authorization changed. Discarding stale results.")
     current = github(f"pulls/{pr['number']}")
@@ -978,8 +988,13 @@ def batch_review(model, packet, key, before_submit):
     # and generation settings. Do not silently drop unknown request fields.
     require(same_json(row["request"], request),
             "Batch result does not match the complete review request")
-    response = row["response"]
-    result = vertex_answer(model, response)
+    # The immutable result belongs to this request. A truncated or invalid
+    # answer cannot be repaired by polling the same object again.
+    try:
+        response = row["response"]
+        result = vertex_answer(model, response)
+    except (Blocked, *REQUEST_ERRORS) as error:
+        raise TerminalBatch("Invalid or incomplete Vertex answer. Reconcile the original job.") from error
     usage = response.get("usageMetadata", {})
     counts = [usage.get(k, 0) for k in ("promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount")]
     if usage and all(type(n) is int and n >= 0 for n in counts):
@@ -1271,6 +1286,15 @@ def previous(path, key, head, sessions=None, evidence=None):
             verified[model] = review
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
+    # The full list can recover after a per-review fallback. Authenticate
+    # every receipt against that one snapshot before crediting either pass.
+    if comments is not None:
+        for model, review in list(verified.items()):
+            try:
+                found[model] = verified_verdict(path, review, key, model, comments)
+            except (Blocked, *REQUEST_ERRORS):
+                found[model] = "UNVERIFIED"
+                del verified[model]
     if evidence is not None and verified.keys() == MODELS.keys():
         evidence["reviews"] = snapshot
         evidence["comments"] = None if comments is None else list(comments.values())
@@ -1876,13 +1900,12 @@ def run(number):
                 if ready is None:
                     ready = wait_for_quiet(pr, sdk, key)
             require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
-            # A normal push can arrive during the readiness lookup.
-            check_current(pr, sdk, key)
+            # Both normal pushes during the lookup and restored edits during
+            # packet reconstruction must invalidate this submission.
+            check_current(pr, sdk, key, readiness=ready)
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
-                if isinstance(result, TerminalBatch):
-                    terminal.add(model)
                 if isinstance(result, Exception):
                     raise result
                 version, session, answer = result
@@ -1891,6 +1914,8 @@ def run(number):
                 sessions.add(fingerprint)
                 verify(answer, lines, files)
             except (Blocked, *REQUEST_ERRORS) as error:
+                if isinstance(result, TerminalBatch) or not isinstance(result, Exception):
+                    terminal.add(model)
                 reason = str(error) if isinstance(error, Blocked) else type(error).__name__
                 print(f"{model} unavailable: {reason}")
                 continue

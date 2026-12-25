@@ -657,7 +657,7 @@ class ReviewTests(unittest.TestCase):
     def test_scheduled_discovery_rotates_even_when_every_second_page_times_out(self):
         count = {"data": {"repository": {"pullRequests": {"totalCount": 200}}}}
         seen = []
-        for slot in (0, 1):
+        for slot in range(4):
             calls = []
             def lookup(path, calls=calls):
                 page = int(path.rsplit("=", 1)[1])
@@ -673,18 +673,19 @@ class ReviewTests(unittest.TestCase):
             self.assertLessEqual(len(seen[-1]), 64)
         self.assertTrue(seen[0] and max(seen[0]) <= 100)
         self.assertTrue(seen[1] and min(seen[1]) > 100)
+        self.assertEqual(set().union(*seen), set(range(1, 201)))
 
     def test_complete_rotated_listing_wraps_once_and_leaves_history_ordered(self):
         def lookup(path):
             page = int(path.rsplit("=", 1)[1])
             return list(range((page - 1) * 100, min(211, page * 100)))
         with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
-              patch.object(r, "github", lookup), patch.object(r, "discovery_start", return_value=2)):
-            self.assertEqual(list(r.pages("pulls")), [*range(100, 211), *range(100)])
+              patch.object(r, "github", lookup)):
+            self.assertEqual(list(r.pages("pulls", 2)), [*range(100, 211), *range(100)])
             self.assertEqual(list(r.pages("pulls/7/reviews")), list(range(211)))
         with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
-              patch.object(r, "github", lookup), patch.object(r, "discovery_start", return_value=7)):
-            self.assertEqual(list(r.pages("pulls")), list(range(211)))
+              patch.object(r, "github", lookup)):
+            self.assertEqual(list(r.pages("pulls", 7)), list(range(211)))
 
     def test_partial_evidence_cannot_pass_even_if_astra_can_fetch_comments(self):
         self.astra_attestation()
@@ -1441,6 +1442,85 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "quiet period"):
             r.run(7)
         self.assertFalse(self.calls or self.objects or self.jobs)
+
+    def test_reapplied_grant_after_readiness_lookup_cannot_authorize_submission(self):
+        self.use_batch()
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        grant = {"event": "labeled", "label": self.pr["labels"][0], "actor": {"login": "reviewer", "id": 11}}
+        self.fork_events = [grant]
+        self.role = {"role_name": "admin", "user": {"id": 11}}
+        read = r.readiness_event
+
+        def reapply(pr):
+            result = read(pr)
+            if len(self.fork_events) == 1 and any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects):
+                self.fork_events.extend([dict(grant, event="unlabeled"), grant])
+            return result
+        with (patch.object(r, "readiness_event", reapply),
+              patch.object(r, "MODELS", {"gemini-4-neon": r.MODELS["gemini-4-neon"]}),
+              self.assertRaises(r.Blocked)):
+            r.run(7)
+        self.assertEqual(len(self.fork_events), 3)
+        self.assertFalse(self.calls or self.jobs)
+
+    def test_restored_edit_during_final_rebuild_cannot_authorize_submission(self):
+        self.use_batch()
+        build = r.comparison
+
+        def edit(*args, **kwargs):
+            result = build(*args, **kwargs)
+            if any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects):
+                self.fork_events.append({"event": "edited"})
+            return result
+        with (patch.object(r, "comparison", edit),
+              patch.object(r, "MODELS", {"gemini-4-neon": r.MODELS["gemini-4-neon"]}),
+              self.assertRaises(r.Blocked)):
+            r.run(7)
+        self.assertTrue(self.fork_events)
+        self.assertFalse(self.calls or self.jobs)
+
+    def test_recovered_comments_must_authenticate_both_receipts(self):
+        r.run(7)
+        self.log.truncate(0)
+        self.log.seek(0)
+        first = self.reviews[0]
+        self.comments.append({"user": first["user"], "id": 220, "pull_request_review_id": first["id"],
+                              "original_commit_id": first["commit_id"], "commit_id": first["commit_id"],
+                              "original_line": 2, "line": 2, "path": "doc.md", "side": "RIGHT", "body": "Unexpected"})
+        pages = r.pages
+        count = itertools.count()
+
+        def intermittent(path):
+            if path == "pulls/7/comments" and next(count) % 2 == 0:
+                raise TimeoutError
+            if path == f"pulls/7/reviews/{first['id']}/comments":
+                return []
+            return pages(path)
+
+        with patch.object(r, "pages", intermittent), self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertNotIn("Verified Gemini feedback:", self.log.getvalue())
+        self.assertNotIn("Three passing reviews", self.log.getvalue())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_terminal_response_retains_claim_and_drops_priority(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        first = self.jobs["1"]["model"].split("/")[-1]
+
+        def truncate(row):
+            if row["response"]["modelVersion"] == first + "@default":
+                row["response"]["candidates"][0]["finishReason"] = "MAX_TOKENS"
+        self.change_output = truncate
+        for _ in range(2):
+            with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+                r.run(7)
+            self.assertFalse(r.outstanding())
+            self.assertEqual((len(self.jobs), len(self.reviews)), (2, 1))
+            self.assertEqual(sum(k.startswith("claims/") and k.count("/") == 1 for k in self.objects), 2)
 
     def test_batch_rechecks_fork_grant_after_final_permission_lookup(self):
         self.use_batch()

@@ -172,13 +172,14 @@ outstanding PRs. A failed, cancelled or expired job never counts as a
 review. Retire the priority hint once every job has either produced a
 posted review or reached one of those terminal states. Keep failed
 comparisons blocked and reconcile them without resubmitting.
-Terminal outcomes include provider-reported partial failures and request
-errors in completed batch output. They cannot authorize a replacement.
+Terminal outcomes include provider-reported partial failures, request
+errors and truncated or invalid answers in completed batch output. They cannot authorize a replacement.
 The three-minute budget covers PR discovery, queue listing and history.
 Scheduled discovery rotates its first page using the open PR count and
 wraps to earlier pages. If the count is unavailable, start at page one.
 On interrupted discovery, rotate through at most 64 known candidates
-without priority. If discovery fails before finding any eligible PR, the
+without priority. Advance that window on each visit to the same starting
+page. Complete listings advance the backfill window on every scan. If discovery fails before finding any eligible PR, the
 scan reports a failure. Dispatch missing urgent PRs individually.
 Leave unfinished history checks to the individual jobs. Before skipping
 or reporting success, verify Astra and both Gemini reviews against the
@@ -361,13 +362,21 @@ keys and trailing JSON documents. Reformatting it first can hide conflicts.
 The helper reconstructs the prompt, schema, model and comparison key and
 requires the saved input to match in full.
 
-A maintainer verifies the findings. Immediately before publishing, run the
-same `astra-note` command again with the original input and answer. Stop if
-the command fails, the output changes or the earlier session cannot be
-verified. This rechecks the PR state, fork authorization and full comparison
-after triage. For example, switching to draft or pushing another head after
-the first note must prevent the second note. Submit one COMMENT on the
-given commit with the fresh `body` unchanged.
+A maintainer verifies the findings and the earlier session. Keep the
+original note. Immediately before publishing, repeat the check using the
+original input and answer. If the first command used a shared discussion
+mapping, pass the same mapping after the input path on every invocation.
+
+```bash
+GH_TOKEN="$(gh auth token)" python3 -I "$review_script" astra-note \
+  "$work/input.json" \
+  < "$work/answer.json" > "$work/refreshed.json" || exit 1
+cmp "$work/note.json" "$work/refreshed.json" || exit 1
+```
+
+This rechecks the PR state, fork authorization and full comparison after
+triage. Stop on any failure or difference. Submit one COMMENT on the
+given commit using the unchanged `body` from `refreshed.json`.
 
 - For `comments`, use the [REST review endpoint](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
   with the returned comments and commit ID.
@@ -376,8 +385,8 @@ given commit with the fresh `body` unchanged.
   with `addPullRequestReview` on this PR and the returned commit as `commitOID`,
   omitting the event. Use `addPullRequestReviewThread` with that pending
   `pullRequestReviewId` and each generated thread, including `subjectType`
-  FILE or LINE. Verify the draft threads, rerun `astra-note` and compare
-  the output. Submit that review once with `submitPullRequestReview`,
+  FILE or LINE. Verify the draft threads, refresh the note again and
+  compare it with the original using the same two commands. Submit that review once with `submitPullRequestReview`,
   the generated body and event COMMENT. Reconcile any interrupted draft
   before retrying. Do not post separate file comments.
 
