@@ -22,13 +22,13 @@ on:
         type: boolean
         default: false
     secrets:
-      # Environment secrets are resolved inside the protected jobs.
+      # Callers must map these names. Values stay in the protected environment.
       REVIEW_RECEIPT_KEY:
-        required: false
+        required: true
       REVIEW_PREVIOUS_RECEIPT_KEY:
         required: false
       REVIEW_BATCH_BUCKET:
-        required: false
+        required: true
       REVIEW_PROJECT:
         required: true
       REVIEW_WIF_PROVIDER:
@@ -55,19 +55,34 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # Select open PRs and reconcile submitted reviews.
+      id-token: write # Scheduled scans list private queue markers with a read-only token.
     outputs:
       numbers: ${{ steps.select.outputs.numbers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 0aa41906551ffd1c5d760d756bb4a2a841342cf5
+          ref: 094179c76592123e58b25a08ffa46a5a6a7ee788
           persist-credentials: false
           sparse-checkout: scripts/pr_review
+      - name: Read the scheduled review queue
+        if: github.event_name == 'schedule'
+        id: queue
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.REVIEW_WIF_PROVIDER }}
+          service_account: ${{ secrets.REVIEW_SERVICE_ACCOUNT }}
+          project_id: ${{ secrets.REVIEW_PROJECT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
+          create_credentials_file: false
+          export_environment_variables: false
       - id: select
         run: python3 -I scripts/pr_review/review.py select
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_BATCH_BUCKET: ${{ secrets.REVIEW_BATCH_BUCKET }}
+          VERTEX_ACCESS_TOKEN: ${{ steps.queue.outputs.access_token }}
           REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
           REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
 
@@ -98,7 +113,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 0aa41906551ffd1c5d760d756bb4a2a841342cf5
+          ref: 094179c76592123e58b25a08ffa46a5a6a7ee788
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
