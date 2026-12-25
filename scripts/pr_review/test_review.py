@@ -80,6 +80,9 @@ class ReviewTests(unittest.TestCase):
         # Batch tests below replace only the remote services and the clock.
         self.immediate = patch.object(r, "batch_review", self.immediate_answer)
         self.reserve = patch.object(r, "reserve_round")
+        self.mark = patch.object(r, "queue_mark")
+        self.mark.start()
+        self.addCleanup(self.mark.stop)
         self.immediate.start()
         self.reserve.start()
         self.addCleanup(self.immediate.stop)
@@ -155,6 +158,7 @@ class ReviewTests(unittest.TestCase):
     def use_batch(self):
         self.immediate.stop()
         self.reserve.stop()
+        self.mark.stop()
         clock = patch.object(r.time, "sleep")
         self.sleep = clock.start()
         self.addCleanup(clock.stop)
@@ -163,8 +167,10 @@ class ReviewTests(unittest.TestCase):
         self.states = {}
         self.change_output = lambda row: None
 
-        def store(bucket, name, data=None, *, optional=False, listing=False):
+        def store(bucket, name, data=None, *, optional=False, listing=False, page_token=""):
             self.assertEqual(bucket, "review-tests")
+            if listing and name == "reviews/queue/":
+                return {"items": [{"name": k} for k in self.objects if k.startswith(name)]}
             if listing:
                 return {"items": [{"name": name + "predictions.jsonl", "size": "123"}]}
             if data is not None:
@@ -417,6 +423,38 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(len(r.local_input(7, "collect")["reviews"]), 3)
 
+    def test_damaged_local_verdict_requires_reconciliation_even_with_a_pass(self):
+        passed = self.astra_attestation()
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        r.run(7)
+        for verdict in ("FAIL", "BLOCKED"):
+            body = r.astra_body(self.pr, None, key, verdict, "Missing a required check.")
+            for damaged in (body.split("\n\n", 1)[1], body.replace(key, "9" * 64), body.replace("v1", "v2")):
+                row = dict(passed, id=80, body=damaged)
+                with self.subTest(verdict=verdict, marker=damaged[:20]):
+                    self.reviews.append(row)
+                    with self.assertRaisesRegex(r.Blocked, "Ambiguous local"):
+                        r.run(7)
+                    self.reviews.remove(row)
+        self.assertEqual(len(self.calls), 2)
+        self.reviews.append(dict(passed, id=81, body="Unrelated maintainer comment"))
+        r.run(7)
+
+    def test_astra_requires_canonical_visible_evidence(self):
+        row = self.astra_attestation()
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        node = self.lookup["data"]["node"]
+        for text in ("<!-- observation -->", "<span hidden>detail</span>", "[ ](hidden)", "&nbsp;"):
+            body = r.astra_body(self.pr, None, key, "PASS", r.code_span("doc.md") + " " + text)
+            with (self.subTest(text=text), patch.dict(row, body=body), patch.dict(node, body=body),
+                  self.assertRaises(r.Blocked)):
+                r.astra_review(self.pr, None, key, {"doc.md"})
+        for fact in ("adds a_note(x) [v2]!", "mentions @scope/name", "pins owner/action@" + "a" * 40):
+            evidence = r.supporting_text(dict(PASS, evidence="doc.md " + fact), {"doc.md"})
+            body = r.astra_body(self.pr, None, key, "PASS", evidence)
+            with self.subTest(fact=fact), patch.dict(row, body=body), patch.dict(node, body=body):
+                self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "PASS")
+
     def test_batch_recovers_input_upload_before_any_paid_request(self):
         self.use_batch()
         store = r.storage
@@ -511,6 +549,26 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
         self.assertEqual(len(self.reviews), 4)
 
+    def test_diff_context_change_during_wait_or_collection_invalidates_round(self):
+        self.use_batch()
+        first = self.diff
+        # Both valid renderings have exactly the same additions and deletions.
+        narrow = first.replace("@@ -1,2 +1,3 @@\n a\n", "@@ -2 +2,2 @@\n")
+        self.sleep.side_effect = lambda _: setattr(self, "diff", narrow)
+        with self.assertRaisesRegex(r.Blocked, "Comparison changed"):
+            r.run(7)
+        self.assertFalse(self.calls or self.objects or self.reviews)
+        self.sleep.side_effect = None
+        self.diff = first
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        self.change_output = lambda _: setattr(self, "diff", narrow)
+        with self.assertRaisesRegex(r.Blocked, "Comparison changed"):
+            r.run(7)
+        self.assertFalse(self.reviews or self.comments)
+        self.assertEqual(len(self.jobs), 2)
+
     def test_attestation_checks_rendered_file_and_fact_in_ci_and_scan(self):
         row = self.astra_attestation()
         key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
@@ -572,6 +630,20 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertFalse(self.calls or self.objects or self.jobs or self.sleep.called)
+
+    def test_environment_values_required_before_selection_and_submission(self):
+        self.use_batch()
+        for name in ("REVIEW_RECEIPT_KEY", "REVIEW_BATCH_BUCKET"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: ""}):
+                with self.assertRaisesRegex(r.Blocked, name):
+                    r.select({"number": 7})
+                with self.assertRaisesRegex(r.Blocked, name):
+                    r.run(7)
+                self.assertFalse(self.calls or self.objects or self.jobs or self.sleep.called)
+        self.assertEqual(r.select({"number": 7}), [7])
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
 
     def test_batch_reconciles_each_role_once(self):
         self.use_batch()
@@ -683,6 +755,22 @@ class ReviewTests(unittest.TestCase):
                 r.run(7)
             self.assertEqual((len(self.jobs), len(self.reviews)), (2, 0))
         self.assertNotIn("private diagnostic", self.log.getvalue())
+
+    def test_echoed_request_must_match_schema_and_settings(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        for mutate in (lambda cfg: cfg.update(maxOutputTokens=16384),
+                       lambda cfg: cfg["responseFormat"][0]["text"]["schema"]["properties"]["findings"].update(maxItems=5),
+                       lambda cfg: cfg.update(temperature=1)):
+            self.change_output = lambda row, change=mutate: change(row["request"]["generationConfig"])
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            self.assertFalse(self.reviews)
+        self.change_output = lambda row: row.update(request=dict(reversed(row["request"].items())))
+        r.run(7)
+        self.assertEqual((len(self.jobs), len(self.reviews)), (2, 2))
 
     def test_live_base_drives_scan_rules_and_publication(self):
         r.run(7)
@@ -871,7 +959,7 @@ class ReviewTests(unittest.TestCase):
         os.environ["GITHUB_EVENT_NAME"] = "schedule"
         candidates = [pull(n) for n in range(1, 258)]
         seen = set()
-        with (patch.object(r, "pages", return_value=candidates),
+        with (patch.object(r, "pages", return_value=candidates), patch.object(r, "outstanding", return_value=set()),
               patch.object(r, "previous", return_value=dict.fromkeys(r.MODELS, "FAIL"))):
             for slot in range(5):
                 with patch("time.time", return_value=slot * 6 * 3600):
@@ -879,6 +967,61 @@ class ReviewTests(unittest.TestCase):
                 self.assertLessEqual(len(numbers), 64)
                 seen.update(numbers)
         self.assertEqual(seen, set(range(1, 258)))
+
+    def test_scheduled_scan_collects_pending_pair_outside_backfill_window(self):
+        self.use_batch()
+        # The first backfill window stops immediately before PR 65.
+        candidates = [pull(n) for n in range(1, 66)]
+        candidates[-1] = self.pr = pull(65)
+        original = self.github
+
+        def routes(path, body):
+            route = path.split("?")[0]
+            if route.endswith("/pulls"):
+                return candidates
+            if route.endswith("/pulls/65"):
+                return copy.deepcopy(self.pr)
+            return original(path, body)
+
+        self.github = routes
+        with self.assertRaises(r.Blocked):
+            r.run(65)
+        self.states["1"] = "JOB_STATE_SUCCEEDED"
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(r.time, "time", return_value=0):
+            self.assertEqual(r.select({}), [65, *range(1, 65)])
+            with self.assertRaises(r.Blocked):
+                r.run(65)
+            self.assertEqual(r.select({})[0], 65)
+            self.states["2"] = "JOB_STATE_SUCCEEDED"
+            r.run(65)
+            self.assertFalse(r.outstanding())
+            self.assertEqual(r.select({}), list(range(1, 65)))
+        self.assertEqual((len(self.jobs), len(self.reviews)), (2, 2))
+
+    def test_queue_pages_keep_other_rounds_and_ignore_unrelated_objects(self):
+        name = "reviews/queue/" + r.queue_id(self.pr) + "/"
+        first, second = name + "a" * 64, name + "b" * 64
+        pages = [{"items": [{"name": first + "/done"}], "nextPageToken": "next/+"},
+                 {"items": [{"name": first + "/pending"}, {"name": second + "/pending"}, {"name": "unrelated"}]}]
+        with patch.object(r, "storage", side_effect=pages) as fetch:
+            self.assertEqual(r.outstanding(), {r.queue_id(self.pr)})
+            fetch.assert_called_with("review-tests", "reviews/queue/", listing=True, page_token="next/+")
+
+    def test_schedule_prioritizes_active_heads_and_bounds_the_matrix(self):
+        ready = [pull(n) for n in range(1, 259)]
+        active = {r.queue_id(ready[-1])}
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(r, "outstanding", return_value=active):
+            self.assertEqual(r.scan_candidates(ready[-3:]), [ready[-1], *ready[-3:-1]])
+            ready[-1]["head"]["sha"] = "d" * 40
+            self.assertEqual(r.scan_candidates(ready[-3:]), ready[-3:])
+            active.update(r.queue_id(pr) for pr in ready)
+            seen = set()
+            for slot in (0, 1):
+                with patch.object(r.time, "time", return_value=slot * 21600):
+                    result = r.scan_candidates(ready)
+                self.assertEqual(len(result), 256)
+                seen.update(pr["number"] for pr in result)
+            self.assertEqual(seen, set(range(1, 259)))
 
     def test_publication_stops_if_head_moves_after_error(self):
         def changed(path, body=None):
@@ -1740,7 +1883,7 @@ class ReviewTests(unittest.TestCase):
             if clock[0] == 60:
                 return dict.fromkeys(r.MODELS, "PASS")
             raise TimeoutError
-        with (patch.object(r, "pages", return_value=candidates),
+        with (patch.object(r, "pages", return_value=candidates), patch.object(r, "outstanding", return_value=set()),
               patch.object(r.time, "monotonic", side_effect=lambda: clock[0]),
               patch.object(r, "previous", side_effect=slow)):
             self.assertEqual(r.select({}), list(range(2, 65)))

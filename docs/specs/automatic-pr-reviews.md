@@ -116,17 +116,19 @@ a prefix and the SHA-256 digest of the complete UTF-8 path.
 
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
-scan read the current target branch tip. Bulk runs rotate through groups of up to
-64 eligible PRs every six hours, ordered by PR number. Within each group a scan
-skips comparisons with three verified passes. It reuses recorded verdicts and
-requests only missing reviews. After three minutes the selector stops checking
-history and sends the remaining eligible PRs to their individual jobs for
-verification. Individual PR events bypass the batch limit.
+scan read the current target branch tip. Each scheduled scan prioritizes
+eligible PRs with outstanding batches. The remaining slots rotate through
+up to 64 other PRs every six hours, ordered by PR number. If outstanding
+PRs alone exceed the [256-job matrix limit](https://docs.github.com/en/actions/reference/limits),
+the selector warns and rotates through them. Dispatch urgent PRs individually.
+After three minutes the selector leaves any remaining history checks to the
+individual jobs. A verified 3/3 comparison needs no further work.
 
 For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
 model call. The per-PR concurrency group keeps the latest waiting job.
-The runner checks eligibility again before each submission and publication.
+Before each submission, reply and review, the runner rebuilds the comparison
+key, including the rendered diff, and checks eligibility again.
 Switching a PR to draft cannot cancel work already accepted by Vertex.
 
 A round covers both Gemini jobs and the local Astra review of the same
@@ -146,7 +148,8 @@ the Gemini requests or trigger a replacement pair.
 
 A pending batch leaves the run unsuccessful. The runner exits after submission.
 The next six-hour scan or a manual retry retrieves results, verifies the
-request, role, model version, response ID and current PR, then posts each
+entire echoed request (including the role, schema and generation settings),
+model version, response ID and current PR, then posts each
 verified review. Vertex can queue work for up to 72 hours and process it
 for up to another 24 hours. Collecting a result again may repeat token counts
 in the log. It does not start another job.
@@ -158,6 +161,52 @@ to the exact packet, including the rendered diff, base, head, dependency
 revision, rules and acceptance text. Changes to the packet, role prompts,
 schema or generation settings start a new round. Edits to stripped template
 comments or outer whitespace leave the review input unchanged.
+
+### Manual review for unsupported comparisons
+
+Use this path when the workflow is absent from the base branch or a complete
+comparison cannot enter automation. Skip `astra-input`, `astra-note` and
+`collect` here. They require an automated packet and both bot reviews.
+Never use a manual submission to replace a pending, failed or uncertain job.
+Reconcile existing work first. Keep fork authorization, the stability wait,
+round limits and spending approvals in force.
+
+1. Read the review rules on the target branch. Until this change lands, the
+   SDK requires GPT-6.3, GPT-6.2, Neon and Hydrogen. After adoption use the
+   three reviewers above. Include any required specialists in either case.
+2. Record the live target tip, head, applicable SDK commit and acceptance
+   text. In a trusted local clone with both commits available, set `base` and
+   `head` to the verified full commit IDs. Save the following files in a
+   private directory outside the checkout.
+
+   ```bash
+   set -eu
+   umask 077
+   work=$(mktemp -d)
+   git diff --no-ext-diff --no-textconv --no-color "$base...$head" > "$work/change.diff"
+   git diff --no-ext-diff --no-textconv --numstat -z "$base...$head" > "$work/files"
+   git show "$base:AGENTS.md" > "$work/AGENTS.md"
+   git show "$base:docs/ENGINEERING.md" > "$work/ENGINEERING.md"
+   ```
+
+3. Compare every path, mode and change count with the full paginated PR
+   inventory. Reconcile any difference with the live base. Inspect the diff
+   and rules for secrets, missing content and earlier feedback. Combine them
+   with the repository, PR number, pins, title, acceptance text and any
+   required SDK rules in one UTF-8 packet. Record its SHA-256 digest privately.
+   If any reviewer cannot inspect the complete change, including binary
+   content, split it into independently reviewable PRs or keep it blocked.
+   Never truncate a packet to fit.
+4. Verify readiness and pins again. Give each fresh, isolated reviewer the
+   identical packet and its own role. Use separate Vertex Batch jobs for the
+   Gemini pair and read-only local sessions for GPT. Check model identity,
+   session independence, input digest and completion before accepting a verdict.
+5. Recheck the comparison. Post each result as a separate maintainer
+   `COMMENT` on the head with round, provider, model, role, verdict, full pins
+   and supporting evidence. Attach each distinct finding once. Read back the
+   posts, verify fixes and rerun review after changes. Manual posts cannot
+   satisfy a required signed CI check. Keep the PR blocked until all
+   [merge requirements](../ENGINEERING.md#merge-authority) are met.
 
 ### Local Astra review and grouped fixes
 
@@ -194,8 +243,11 @@ to the affected lines or files and reference shared discussions. CI checks
 the author's permission, original unedited review, comparison key, model,
 verdict and pins. For PASS, CI also verifies the cited path against the
 changed files and checks for a supporting observation beyond the verdict.
-The maintainer verifies the claim and the local session itself. A copied
-or edited review cannot replace that evidence. Reconcile CI after posting.
+The observation must be visible and use the exact formatting from `astra-note`.
+The maintainer verifies the claim and the local session itself. A recognizable
+review with a missing or damaged marker requires manual reconciliation before
+a replacement can count. Inspect the original record and start a fresh head
+if its identity cannot be verified. Reconcile CI after posting.
 
 ```bash
 GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect > "$work/feedback.json"
@@ -231,26 +283,42 @@ review of subsequent pushes.
 
 Before rollout, create a protected `model-reviews` environment in each repository.
 Restrict it to the trusted default branch and control which workflows can use it.
-Store `REVIEW_RECEIPT_KEY` only there. Generate a separate random key of at least
+Store `REVIEW_RECEIPT_KEY` and `REVIEW_BATCH_BUCKET` only there.
+Generate a separate random key of at least
 32 bytes per repository. Both jobs use the environment without creating a deployment.
-[Reusable workflow callers](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
-pass the Google provider settings by name. The protected jobs read the
-receipt key and bucket from their repository's environment. Never pass the receipt key from an unprotected caller.
+The [caller](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+maps all six names explicitly, including secrets held only in the environment.
+The protected jobs resolve the values. Leave the previous key unset outside
+rotation. The selector stops on an empty active key or bucket.
 Verify that the OIDC subject for the environment matches the federation policy.
 
-Configure the following Actions secrets separately for each repository.
+```yaml
+secrets:
+  REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}
+  REVIEW_WIF_PROVIDER: ${{ secrets.REVIEW_WIF_PROVIDER }}
+  REVIEW_SERVICE_ACCOUNT: ${{ secrets.REVIEW_SERVICE_ACCOUNT }}
+  REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
+  REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
+  REVIEW_BATCH_BUCKET: ${{ secrets.REVIEW_BATCH_BUCKET }}
+```
+
+Configure these provider settings separately for each repository.
 
 | Secret | Purpose |
 | --- | --- |
 | `REVIEW_WIF_PROVIDER` | Full Google Cloud workload identity provider resource name |
 | `REVIEW_SERVICE_ACCOUNT` | Email of the repository's dedicated inference service account |
-| `REVIEW_BATCH_BUCKET` | Name of this repository's private Cloud Storage bucket without a URI scheme |
 | `REVIEW_PROJECT` | Google Cloud project ID approved for global Vertex AI requests |
 
 Use [Workload Identity Federation](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines)
 with repository IDs, the approved workflow on main and GitHub-hosted runners.
 Grant the repository identity service usage and Vertex batch job creation and
-read access. Grant object creation and viewing only on its own bucket.
+read access. Grant object creation, reading and listing only on its own bucket.
+Set `REVIEW_BATCH_BUCKET` to the private bucket name without a URI scheme.
+Scheduled selection uses a read-only Cloud Storage token. The runner records
+opaque pending and completion markers under `reviews/queue/`. They expire with
+the other review objects and affect scheduling only. Every job still verifies
+the current comparison, reservations and posted reviews.
 Allow the Vertex service agent to read inputs and write outputs. Enforce
 public access prevention and uniform bucket access. Expire `reviews/` inputs,
 job references and outputs after seven days. Account for soft-delete retention.

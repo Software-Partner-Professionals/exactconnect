@@ -226,7 +226,65 @@ def expire_scan(*_):
     raise ScanExpired
 
 
+def queue_id(pr):
+    # Keep PR text, repository names and revisions out of the object names.
+    fields = [os.environ["GITHUB_REPOSITORY"], pr["number"], pr["head"]["sha"], pr["base"]["ref"]]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def queue_mark(pr, key, state):
+    """Create-only scheduling hints. Only claims and verified reviews govern work."""
+    bucket = os.environ["REVIEW_BATCH_BUCKET"]
+    name = f"reviews/queue/{queue_id(pr)}/{key}/{state}"
+    if storage(bucket, name, optional=True) is None:
+        storage(bucket, name, b"{}")
+
+
+def outstanding():
+    bucket = os.environ["REVIEW_BATCH_BUCKET"]
+    started, finished = set(), set()
+    token = ""
+    while True:
+        result = storage(bucket, "reviews/queue/", listing=True, page_token=token)
+        for item in result.get("items", []):
+            match = re.fullmatch(r"reviews/queue/([a-f0-9]{64})/([a-f0-9]{64})/(pending|done)", item["name"])
+            if match:
+                target = started if match[3] == "pending" else finished
+                target.add((match[1], match[2]))
+        token = result.get("nextPageToken")
+        if not token:
+            return {identity for identity, _ in started - finished}
+
+
+def scan_candidates(ready):
+    # Look up submitted work before rotating ordinary backfill. The matrix
+    # remains bounded even if an entire page of jobs needs reconciliation.
+    slot = int(time.time() // 21600)
+    if len(ready) < 2:
+        return ready
+    queued, rest = [], []
+    active = outstanding() if os.environ.get("GITHUB_EVENT_NAME") == "schedule" else set()
+    for pr in ready:
+        if active and queue_id(pr) in active:
+            queued.append(pr)
+        else:
+            rest.append(pr)
+    if len(queued) > 256:
+        print("::warning::More than 256 outstanding PRs. Dispatch urgent PRs individually.")
+        start = (slot * 256) % len(queued)
+        return (queued[start:] + queued[:start])[:256]
+    size = min(64, 256 - len(queued))
+    if not rest or not size:
+        return queued
+    start = (slot % ((len(rest) + size - 1) // size)) * size
+    return queued + rest[start:start + size]
+
+
 def select(event):
+    # Environment-only secrets can resolve to empty strings in a caller.
+    # Stop before issuing the matrix. Never print the values.
+    signing_key()
+    review_bucket()
     deadline = time.monotonic() + 180
     inputs = event.get("inputs") or {}
     number = event.get("number") or inputs.get("pr")
@@ -237,13 +295,8 @@ def select(event):
         require(re.fullmatch(r"[1-9][0-9]*", str(number)), "Enter a positive PR number")
         candidates = [github(f"pulls/{number}")]
     else:
-        # Rotate before filtering completed rounds so persistent failures cannot
-        # monopolize the matrix. Each scheduled window is six hours.
-        ready = sorted((pr for pr in pages("pulls") if eligible(pr, candidate=True)), key=lambda pr: pr["number"])
-        batch = 64
-        windows = max(1, (len(ready) + batch - 1) // batch)
-        start = (int(time.time() // 21600) % windows) * batch
-        candidates = ready[start:start + batch]
+        ready = {pr["number"]: pr for pr in pages("pulls") if eligible(pr, candidate=True)}
+        candidates = scan_candidates([ready[n] for n in sorted(ready)])
     pending = {pr["number"] for pr in candidates if eligible(pr, candidate=not number)}
     if number or not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
         return sorted(pending)
@@ -252,7 +305,7 @@ def select(event):
     # history again for every candidate we could not rule out in time.
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return sorted(pending)
+        return [pr["number"] for pr in candidates]
     original = signal.signal(signal.SIGALRM, expire_scan)
     try:
         signal.setitimer(signal.ITIMER_REAL, remaining)
@@ -275,7 +328,7 @@ def select(event):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, original)
-    return sorted(pending)
+    return [pr["number"] for pr in candidates if pr["number"] in pending]
 
 
 def live_base(pr):
@@ -519,7 +572,14 @@ def comparison(pr, sdk):
     return packet, lines, {file["filename"]: file for file in files}
 
 
-def check_current(pr, sdk):
+def check_current(pr, sdk, key):
+    # Equal commits need not imply the same diff context. Rebuild the packet
+    # before the last authorization and ref checks, which may themselves fail.
+    snapshot = live_base(github(f"pulls/{pr['number']}"))
+    require(revisions(snapshot) == revisions(pr) and acceptance(snapshot) == acceptance(pr),
+            "Comparison changed. Discarding stale results.")
+    packet, _, _ = comparison(snapshot, sdk)
+    require(round_key(snapshot, sdk, packet) == key, "Comparison changed. Discarding stale results.")
     # A replacement label must not inherit the original actor's permission.
     # Finish both paginated lookups before reading the final PR snapshot.
     if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
@@ -602,13 +662,16 @@ def decode_answer(model, version, session, text):
     return version, session, json.loads(text, object_pairs_hook=unique_keys)
 
 
-def storage(bucket, name, data=None, *, optional=False, listing=False):
+def storage(bucket, name, data=None, *, optional=False, listing=False, page_token=""):
     """Read one bounded object or reserve a new name. Never overwrite an earlier run."""
     token = os.environ["VERTEX_ACCESS_TOKEN"]
     encoded = quote(name, safe="")
     path = f"/storage/v1/b/{bucket}/o"
     if listing:
-        path += f"?prefix={encoded}&fields=items(name,size),nextPageToken&maxResults=20"
+        size = 1000 if name == "reviews/queue/" else 20
+        path += f"?prefix={encoded}&fields=items(name,size),nextPageToken&maxResults={size}"
+        if page_token:
+            path += "&pageToken=" + quote(page_token, safe="")
     elif data is None:
         path += f"/{encoded}?alt=media"
     else:
@@ -653,11 +716,17 @@ def approved_extra_round(number, key):
             and access["role_name"] in ("maintain", "admin"))
 
 
+def review_bucket():
+    bucket = os.environ.get("REVIEW_BATCH_BUCKET", "")
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket),
+            "Configure the private REVIEW_BATCH_BUCKET")
+    return bucket
+
+
 def reserve_round(pr, sdk, key, packet):
     """Count comparisons, including in-flight jobs. Only create immutable objects."""
-    bucket = os.environ.get("REVIEW_BATCH_BUCKET", "")
+    bucket = review_bucket()
     require(os.environ.get("VERTEX_ACCESS_TOKEN")
-            and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)
             and re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", os.environ.get("REVIEW_PROJECT", "")),
             "Configure the protected Vertex project, token and private bucket")
     number = pr["number"]
@@ -692,7 +761,7 @@ def reserve_round(pr, sdk, key, packet):
         require(eligible(current, candidate=True) and current["head"]["sha"] == pr["head"]["sha"]
                 and current["base"]["ref"] == pr["base"]["ref"] and acceptance(current) == acceptance(pr),
                 "PR changed during the quiet period. No batch submitted.")
-    check_current(pr, sdk)
+    check_current(pr, sdk, key)
     # ifGenerationMatch=0 also protects against concurrent dispatches.
     storage(bucket, path, json.dumps(record).encode())
     print("Reserved a maintainer-approved round." if manual else f"Reserved automatic round {index}/{AUTO_ROUNDS}.")
@@ -764,12 +833,10 @@ def batch_review(model, packet, key, before_submit):
             "Expected one complete batch result")
     row = storage(bucket, outputs[0])
     require(row.get("status") == "", "Vertex rejected the batch request")
-    contents = row["request"]["contents"]
-    require(len(contents) == 1 and contents[0]["role"] == "user"
-            and len(contents[0]["parts"]) == 1 and contents[0]["parts"][0]["text"] == packet,
-            "Result belongs to another review packet")
-    require(row["request"]["systemInstruction"]["parts"] == request["systemInstruction"]["parts"],
-            "Result belongs to another review role")
+    # Compare JSON values independent of field order, including types, schema
+    # and generation settings. Do not silently drop unknown request fields.
+    require(json.dumps(row["request"], sort_keys=True) == json.dumps(request, sort_keys=True),
+            "Batch result does not match the complete review request")
     response = row["response"]
     result = vertex_answer(model, response)
     usage = response.get("usageMetadata", {})
@@ -837,6 +904,10 @@ def verify(answer, lines, files=()):
         require((answer["verdict"] == "FAIL") == blocking, "Verdict contradicts findings")
 
 
+MARKDOWN_ESCAPE = r"([\\`*_{}\[\]()<>#+!|~])"
+PINNED_NAME = r"[\w.-]+/[\w./-]+@[0-9a-fA-F]{40}|@[\w.-]+/[\w.-]*[\w-]"
+
+
 def plain(text):
     require(visible_text(text), "No visible review text")
     check_credentials(text)
@@ -845,10 +916,9 @@ def plain(text):
     require(not re.search(r"https?://|www\.|-----BEGIN |\b(?:sk-|gh[pousr]_)[\w-]{12,}", text, re.IGNORECASE),
             "Unsafe text requires maintainer inspection")
     # Keep scoped packages and fully pinned actions in inert code spans.
-    action = r"(?<![\w./@-])[\w.-]+/[\w./-]+@[0-9a-fA-F]{40}(?![\w-])"
-    parts = re.split(rf"({action}|@[\w.-]+/[\w.-]*[\w-])", text)
+    parts = re.split(rf"((?<![\w./@-])(?:{PINNED_NAME})(?![\w-]))", text)
     require(not any("@" in p for p in parts[::2]), "Unsafe mention")
-    return "".join(code_span(p) if i % 2 else re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", p)
+    return "".join(code_span(p) if i % 2 else re.sub(MARKDOWN_ESCAPE, r"\\\1", p)
                    for i, p in enumerate(parts))
 
 
@@ -1176,7 +1246,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             first, notes = matches[0]
             root = int(first["id"])
             if note not in notes:
-                check_current(pr, sdk)
+                check_current(pr, sdk, key)
                 signed = signed_reply(path, root, note)
                 reply = github(f"{path}/comments/{root}/replies", {"body": signed})
                 require(by_bot(reply) and reply["body"] == signed
@@ -1203,7 +1273,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
     marker = f"{prefix(key, model)}{verdict} {digest} -->"
     payload = {"commit_id": head, "event": "COMMENT", "body": marker + "\n\n" + prose,
                "comments": list(comments.values())}
-    check_current(pr, sdk)
+    check_current(pr, sdk, key)
     require(len(payload["body"].encode()) <= 65_536, "Review too large. Review manually.")
     posted = github(path + "/reviews", payload)
     saved = github(f"{path}/reviews/{int(posted['id'])}")
@@ -1260,12 +1330,20 @@ def astra_review(pr, sdk, key, files):
     for row in pages(f"pulls/{pr['number']}/reviews"):
         user = row.get("user") or {}
         body = row.get("body") or ""
-        if (row["commit_id"] != head or row["state"] != "COMMENTED" or user.get("type") != "User"
-                or not body.startswith(marker)):
+        if row["commit_id"] != head or row["state"] != "COMMENTED" or user.get("type") != "User":
+            continue
+        # A visible heading can survive a removed marker. Reconcile such a
+        # submission before counting a replacement, even if it appears later.
+        if "astra-review:" not in body and f"OpenAI · {ASTRA} · " not in body:
             continue
         actor = quote(user["login"], safe="")
         access = github(f"collaborators/{actor}/permission")
         if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
+            continue
+        if not body.startswith(marker):
+            older = re.match(r"<!-- astra-review:v1 ([a-f0-9]{64}) (?:PASS|FAIL|BLOCKED) -->\n\n", body)
+            require(older and older[1] != key and unedited_submission(row),
+                    "Ambiguous local Astra review. Reconcile the original submission.")
             continue
         line, _, prose = body.partition("\n\n")
         verdict = line.removeprefix(marker).removesuffix(" -->")
@@ -1279,7 +1357,13 @@ def astra_review(pr, sdk, key, files):
         labels = (code_span(name) + " " for name in files)
         label = max((p for p in labels if evidence.startswith(p)), key=len, default="")
         require(label or verdict != "PASS", "Astra PASS must cite a changed path")
-        check_fact(evidence[len(label):])
+        # Reverse only the formatting applied by plain(), then round-trip it.
+        # Hidden HTML and other raw Markdown must not count as observations.
+        rendered = evidence[len(label):]
+        fact = re.sub(r"\\" + MARKDOWN_ESCAPE, r"\1", rendered)
+        fact = re.sub(rf"` ({PINNED_NAME}) `", r"\1", fact)
+        require(plain(fact) == rendered, "Expected canonical astra-note evidence")
+        check_fact(fact)
         verified.append((verdict, row))
     require(len(verified) <= 1, "Multiple local reviews for one comparison. Reconcile manually.")
     return verified[0] if verified else ("MISSING", None)
@@ -1334,7 +1418,7 @@ def local_input(number, action):
                   "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",
                                                        "path", "line", "side", "body")}
                                for row in pages(path + "/comments")]}
-    check_current(pr, sdk)
+    check_current(pr, sdk, key)
     return result
 
 
@@ -1357,10 +1441,11 @@ def run(number):
         known = None
         failed = False
         # History pagination can outlive a fork authorization or a ready PR.
-        check_current(pr, sdk)
+        check_current(pr, sdk, key)
+        queue_mark(pr, key, "pending")
 
         def before_submit():
-            check_current(pr, sdk)
+            check_current(pr, sdk, key)
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
@@ -1382,21 +1467,23 @@ def run(number):
             except (Blocked, *REQUEST_ERRORS) as error:
                 # A POST may already have succeeded. Never repeat an ambiguous
                 # write. Refresh history before the next inline submission.
-                check_current(pr, sdk)
+                check_current(pr, sdk, key)
                 failed = True
                 print(f"{model} publication unverified: {type(error).__name__}")
                 known = None
         done = previous(path, key, pr["head"]["sha"])
         require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
-    check_current(pr, sdk)
+    check_current(pr, sdk, key)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
+    if done.keys() == MODELS.keys():
+        queue_mark(pr, key, "done")
     require(done == dict.fromkeys(MODELS, "PASS"),
             "Both Gemini reviews must pass. Check the PR and batch status.")
     verdict, _ = astra_review(pr, sdk, key, files)
     require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
-    check_current(pr, sdk)
+    check_current(pr, sdk, key)
     print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")
 
 
