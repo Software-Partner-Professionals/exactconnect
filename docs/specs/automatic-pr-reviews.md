@@ -36,6 +36,11 @@ Stop on missing, stale, negative or unverifiable evidence.
    actual base, head and SDK revision. Verify both signed Gemini reviews,
    their discussions and the original local Astra COMMENT. Check a successful
    three-pass run and reconcile the same comparison again without new jobs.
+   In each consuming repository, run its pinned reusable workflow caller
+   with the explicit secret mappings and environment-only values. Record
+   the caller and workflow revisions, successful selection and both
+   submissions. Keep secret values out of the evidence. A direct SDK run
+   cannot establish that the caller resolves its environment secrets.
 2. Keep the four-review rule for any pre-activation integration or repair.
    Use the same packet for all four reviewers. When both signed reviews are
    available, give GPT-6.2 the identical comparison in a separate read-only
@@ -167,7 +172,11 @@ outstanding PRs. A failed, cancelled or expired job never counts as a
 review. Retire the priority hint once every job has either produced a
 posted review or reached one of those terminal states. Keep failed
 comparisons blocked and reconcile them without resubmitting.
+Terminal outcomes include provider-reported partial failures and request
+errors in completed batch output. They cannot authorize a replacement.
 The three-minute budget covers PR discovery, queue listing and history.
+Scheduled discovery rotates its first page using the open PR count and
+wraps to earlier pages. If the count is unavailable, start at page one.
 On interrupted discovery, rotate through at most 64 known candidates
 without priority. If discovery fails before finding any eligible PR, the
 scan reports a failure. Dispatch missing urgent PRs individually.
@@ -409,8 +418,11 @@ passes. For a complete pair of PASS or FAIL results it prints a
 `Verified Gemini feedback` digest in the trusted review job log. A Gemini
 FAIL still prevents the final Astra check in CI. The local helper checks
 the Astra attestation independently for triage. Before reporting three
-passes, CI checks both Gemini reviews and their discussions again against
-the same evidence.
+passes, CI requires a complete refreshed discussion snapshot and the
+same verified digest for both reads. Per-review checks can reserve a
+slot during an outage but cannot establish a passing run. For each new
+Astra thread verify the original commit and, for line discussions, the
+original line against the attested location.
 
 The maintainer must verify the workflow, pinned script and current PR
 comparison. Copy only the 64 hexadecimal characters following that label
@@ -424,6 +436,9 @@ GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect \
   "$ci_digest" > "$work/feedback.json"
 ```
 
+After checking Astra, collection refreshes the reviews and comments. It
+uses that snapshot for the final Astra check, comparison with the trusted
+digest and feedback returned to the implementation session.
 Omitting the digest gives a blocked preview for triage. A stale digest,
 missing discussion or changed receipt cannot unlock the preview with the
 previous evidence. Require `ci_evidence_matches` and check the original

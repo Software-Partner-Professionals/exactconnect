@@ -179,13 +179,40 @@ def github(path, body=None):
                os.environ["GH_TOKEN"], body)
 
 
+def discovery_start():
+    # Use the open PR count only as a scheduling hint. Even a stale count
+    # cannot truncate the REST listing, which wraps back to its first page.
+    query = """query($owner:String!, $repo:String!) {
+      repository(owner:$owner, name:$repo) { pullRequests(states:[OPEN], first:1) { totalCount } }
+    }"""
+    owner, repo = os.environ["GITHUB_REPOSITORY"].split("/")
+    variables = {"owner": owner, "repo": repo}
+    try:
+        result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"], {"query": query, "variables": variables})
+        count = result["data"]["repository"]["pullRequests"]["totalCount"]
+        require(type(count) is int and count >= 0, "Invalid open PR count")
+        return 1 + int(time.time() // 21600) % max(1, (count + 99) // 100)
+    except (Blocked, *REQUEST_ERRORS):
+        return 1
+
+
 def pages(path):
-    for page in range(1, 101):
+    scheduled = path == "pulls" and os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+    start = discovery_start() if scheduled else 1
+    # All review histories still require complete pagination from page one.
+    page = start
+    for _ in range(100):
         rows = github(f"{path}?per_page=100&page={page}")
         require(isinstance(rows, list), "Expected a list from GitHub")
         yield from rows
         if len(rows) < 100:
-            return
+            if start == 1 or page < start:
+                return
+            page = 1
+        else:
+            page += 1
+            if page == start:
+                return
     raise Blocked("Too many GitHub pages")
 
 
@@ -867,6 +894,11 @@ def wait_for_quiet(pr, sdk, key):
     return ready
 
 
+def same_json(left, right):
+    # JSON booleans and numbers must not compare equal, even inside a schema.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
 def batch_review(model, packet, key, before_submit):
     """One immutable job per role and comparison. A later run consumes its single result."""
     project = os.environ.get("REVIEW_PROJECT", "")
@@ -903,7 +935,7 @@ def batch_review(model, packet, key, before_submit):
             before_submit()
             storage(bucket, source, payload)
         else:
-            require(existing == {"request": request}, "Stored batch input differs")
+            require(same_json(existing, {"request": request}), "Stored batch input differs")
         before_submit()
         # Create-only write immediately before the paid request. An ambiguous
         # POST must never trigger a second submission.
@@ -925,7 +957,10 @@ def batch_review(model, packet, key, before_submit):
         raise Blocked("Batch pending. Recheck on the next scan.")
     if job["state"] in {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}:
         raise TerminalBatch("Batch ended without a review. Reconcile the original job.")
-    require(job["state"] == "JOB_STATE_SUCCEEDED" and not job.get("partialFailures"),
+    if (job["state"] == "JOB_STATE_PARTIALLY_SUCCEEDED"
+            or (job["state"] == "JOB_STATE_SUCCEEDED" and job.get("partialFailures"))):
+        raise TerminalBatch("Batch completed with failures. Reconcile the original job.")
+    require(job["state"] == "JOB_STATE_SUCCEEDED",
             "Batch incomplete. Inspect the private job before retrying.")
     directory = job["outputInfo"]["gcsOutputDirectory"].rstrip("/") + "/"
     require(directory.startswith(target), "Unexpected batch output directory")
@@ -936,10 +971,12 @@ def batch_review(model, packet, key, before_submit):
     require(not listing.get("nextPageToken") and len(outputs) == 1 and outputs[0].startswith(folder),
             "Expected one complete batch result")
     row = storage(bucket, outputs[0])
-    require(row.get("status") == "", "Vertex rejected the batch request")
+    if row.get("status"):
+        raise TerminalBatch("Vertex rejected the batch request")
+    require(row.get("status") == "", "Missing batch status")
     # Compare JSON values independent of field order, including types, schema
     # and generation settings. Do not silently drop unknown request fields.
-    require(json.dumps(row["request"], sort_keys=True) == json.dumps(request, sort_keys=True),
+    require(same_json(row["request"], request),
             "Batch result does not match the complete review request")
     response = row["response"]
     result = vertex_answer(model, response)
@@ -1575,6 +1612,11 @@ def check_astra_discussions(row, stamp, comments):
     require(len(inline) + len(shared) <= 20 and all(
         c["user"]["id"] == row["user"]["id"] and c["commit_id"] == row["commit_id"]
         and c["id"] not in shared for c in inline), "Unexpected Astra discussion")
+    for comment in inline:
+        commit, line = original_location(comment)
+        require(commit == row["commit_id"] and
+                (comment.get("subject_type") == "file" or line == comment.get("line")),
+                "Original Astra discussion location changed")
     notes = lines[1:]
     require(stamp == astra_discussions(inline, shared, comments, notes), "Missing or changed Astra discussion")
     for root, text in zip(shared, notes):
@@ -1639,21 +1681,13 @@ def astra_review(pr, sdk, key, files, comments=None, reviews=None):
     return verified[0] if verified else ("MISSING", None)
 
 
-def local_input(number, action, input_path=None, ci_digest=None, shared_path=None):
-    """Return review data to a trusted local maintainer, never to Actions logs."""
-    require(not os.environ.get("GITHUB_ACTIONS"), "Run local commands outside CI")
-    path = f"pulls/{int(number)}"
-    pr = live_base(github(path))
-    require(eligible(pr), "PR closed, draft or ineligible")
-    sdk = sdk_revision()
-    packet, lines, files = comparison(pr, sdk)
-    key = round_key(pr, sdk, packet)
+def local_pair(path, head, key, snapshot=None):
     # These untrusted bodies can inform local triage. Only CI can verify
     # their signatures, and no reviewer receives the other models' feedback.
     pair = {}
     verdicts = {}
-    for row in bot_reviews(path):
-        if row["commit_id"] != pr["head"]["sha"]:
+    for row in bot_reviews(path, snapshot):
+        if row["commit_id"] != head:
             continue
         for model in MODELS:
             if row["body"].startswith(prefix(key, model)):
@@ -1665,16 +1699,38 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                 pair[model] = row
                 verdicts[model] = status.split()[0]
     require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
+    return pair, verdicts
+
+
+def local_input(number, action, input_path=None, ci_digest=None, shared_path=None):
+    """Return review data to a trusted local maintainer, never to Actions logs."""
+    require(not os.environ.get("GITHUB_ACTIONS"), "Run local commands outside CI")
+    path = f"pulls/{int(number)}"
+    pr = live_base(github(path))
+    require(eligible(pr), "PR closed, draft or ineligible")
+    sdk = sdk_revision()
+    packet, lines, files = comparison(pr, sdk)
+    key = round_key(pr, sdk, packet)
+    pair, verdicts = local_pair(path, pr["head"]["sha"], key)
     comments = None
-    try:
-        if action == "collect":
+    if action == "collect":
+        # Refresh after the potentially slow maintainer and edit checks.
+        # Return only the latest rows. An unavailable or inconsistent read
+        # can still support triage, never an outgoing fix.
+        try:
+            original = astra_review(pr, sdk, key, files)
+        except (Blocked, *REQUEST_ERRORS):
+            original = None
+        try:
+            reviews = []
+            pair, verdicts = local_pair(path, pr["head"]["sha"], key, reviews)
             comments = list(pages(path + "/comments"))
-        verdict, astra = astra_review(pr, sdk, key, files, comments)
-    except (Blocked, *REQUEST_ERRORS):
-        if action != "collect":
-            raise
-        # Only the triage preview can omit the unverified attestation.
-        verdict, astra = "UNVERIFIED", None
+            verdict, astra = astra_review(pr, sdk, key, files, comments, reviews)
+            require(original == (verdict, astra), "Astra changed during collection")
+        except (Blocked, *REQUEST_ERRORS):
+            verdict, astra = "UNVERIFIED", None
+    else:
+        verdict, astra = astra_review(pr, sdk, key, files)
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
         expected = {"key": key, "model": ASTRA, "schema": SCHEMA,
@@ -1684,8 +1740,7 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
         else:
             require(input_path is not None, "Provide the original Astra input file")
             local = json.loads(input_path.read_bytes(), object_pairs_hook=unique_keys)
-            # JSON booleans and numbers must not compare equal in the schema.
-            require(json.dumps(local, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            require(same_json(local, expected),
                     "Astra reviewed another comparison or the input changed")
             answer = json.load(sys.stdin, object_pairs_hook=unique_keys)
             verify(answer, lines, files)
@@ -1777,11 +1832,12 @@ def verify_passes(pr, sdk, key, files, evidence):
     # pair and discussions against the snapshot reported to the maintainer.
     refreshed = {}
     pair = previous(path, key, pr["head"]["sha"], evidence=refreshed)
-    require(evidence and pair == dict.fromkeys(MODELS, "PASS")
-            and all(refreshed.get(k) == evidence.get(k) for k in ("digest", "pair_only")),
-            "Gemini feedback changed during Astra verification. Reconcile the reviews.")
+    require(evidence.get("digest") and pair == dict.fromkeys(MODELS, "PASS")
+            and refreshed.get("digest") == evidence["digest"]
+            and refreshed.get("comments") is not None and refreshed.get("reviews") is not None,
+            "Gemini feedback changed or discussion evidence is incomplete. Reconcile the reviews.")
     # Use the same review and comment rows for all three final verdicts.
-    verdict, current = astra_review(pr, sdk, key, files, refreshed.get("comments"), refreshed.get("reviews"))
+    verdict, current = astra_review(pr, sdk, key, files, refreshed["comments"], refreshed["reviews"])
     require(verdict == "PASS" and original == current, "Astra changed during verification")
     check_current(pr, sdk, key)
 
@@ -1800,12 +1856,12 @@ def run(number):
     sessions = set()
     evidence = {}
     done = previous(path, key, pr["head"]["sha"], sessions, evidence)
+    failed = False
     terminal = set()
     pending = [m for m in MODELS if m not in done]
     if pending:
         ready = reserve_round(pr, sdk, key, packet)
         known = None
-        failed = False
         # History pagination can outlive a fork authorization or a ready PR.
         check_current(pr, sdk, key)
         queue_mark(pr, key, "pending", sdk)
@@ -1819,8 +1875,9 @@ def run(number):
             with wait_lock:
                 if ready is None:
                     ready = wait_for_quiet(pr, sdk, key)
-            check_current(pr, sdk, key)
             require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
+            # A normal push can arrive during the readiness lookup.
+            check_current(pr, sdk, key)
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
@@ -1849,13 +1906,13 @@ def run(number):
                 print(f"{model} publication unverified: {type(error).__name__}")
                 known = None
         done = previous(path, key, pr["head"]["sha"], None, evidence)
-        require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     check_current(pr, sdk, key)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
-    require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     if done.keys() | terminal == MODELS.keys():
         queue_mark(pr, key, "done", sdk)
+    require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
+    require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     if "digest" in evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
         print("Verified Gemini feedback:", evidence["digest"])
     require(done == dict.fromkeys(MODELS, "PASS"),

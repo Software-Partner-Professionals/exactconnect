@@ -113,6 +113,8 @@ class ReviewTests(unittest.TestCase):
         if route.endswith("/collaborators/reviewer/permission"):
             return self.role
         if route == "/graphql":
+            if "pullRequests(" in body["query"]:
+                return {"data": {"repository": {"pullRequests": {"totalCount": 1}}}}
             if "timelineItems" in body["query"]:
                 self.assertIn("HEAD_REF_FORCE_PUSHED_EVENT", body["query"])
                 self.assertEqual(body["variables"]["number"], self.pr["number"])
@@ -592,6 +594,182 @@ class ReviewTests(unittest.TestCase):
                             GITHUB_ACTOR="reviewer", GITHUB_TRIGGERING_ACTOR="reviewer", GITHUB_EVENT_PATH=str(event)):
                 yield
 
+    def test_collect_refreshes_reviews_and_comments_after_local_lookup(self):
+        self.astra_attestation()
+        self.answers["gemini-4-neon"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        verify = r.astra_review
+        for action in ("delete", "edit"):
+            def change(*args, action=action, **kwargs):
+                result = verify(*args, **kwargs)
+                if action == "delete":
+                    self.comments.clear()
+                else:
+                    self.reviews[1] = dict(self.reviews[1], body=self.reviews[1]["body"] + " updated")
+                return result
+            with (self.subTest(action=action), patch.object(r, "astra_review", change),
+                  patch.object(self, "comments", list(self.comments)), patch.object(self, "reviews", list(self.reviews))):
+                feedback = r.local_input(7, "collect", ci_digest=digest)
+                self.assertTrue(feedback["blocked"])
+                self.assertFalse(feedback["ci_evidence_matches"])
+                if action == "delete":
+                    self.assertEqual(feedback["comments"], [])
+                else:
+                    self.assertTrue(any(c["body"].endswith(" updated") for c in feedback["reviews"].values()))
+
+    def test_terminal_row_and_partial_job_failures_retire_queue_without_resubmission(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        self.jobs["1"]["partialFailures"] = [{"code": 3}]
+        self.change_output = lambda row: row.update(status="private diagnostic")
+        for _ in range(2):
+            with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+                r.run(7)
+            self.assertFalse(r.outstanding())
+            self.assertEqual((len(self.jobs), len(self.reviews)), (2, 0))
+        self.assertNotIn("private diagnostic", self.log.getvalue())
+
+    def test_changed_stored_schema_cannot_be_submitted_on_retry(self):
+        self.use_batch()
+        original = r.storage
+
+        def interrupted(bucket, name, data=None, **options):
+            result = original(bucket, name, data, **options)
+            if name.endswith("/input.jsonl") and data is not None:
+                raise TimeoutError
+            return result
+        with patch.object(r, "storage", interrupted), self.assertRaises(r.Blocked):
+            r.run(7)
+        stored = [v for k, v in self.objects.items() if k.endswith("/input.jsonl")]
+        self.assertEqual(len(stored), 2)
+        for obj in stored:
+            schema = obj["request"]["generationConfig"]["responseFormat"][0]["text"]["schema"]
+            self.assertIs(schema["additionalProperties"], False)
+            schema["additionalProperties"] = 0
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(self.jobs)
+        self.assertFalse(any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects))
+
+    def test_scheduled_discovery_rotates_even_when_every_second_page_times_out(self):
+        count = {"data": {"repository": {"pullRequests": {"totalCount": 200}}}}
+        seen = []
+        for slot in (0, 1):
+            calls = []
+            def lookup(path, calls=calls):
+                page = int(path.rsplit("=", 1)[1])
+                calls.append(page)
+                if len(calls) == 2:
+                    raise r.ScanExpired
+                return [pull((page - 1) * 100 + i) for i in range(1, 101)]
+            with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+                  patch.object(r, "github", lookup), patch.object(r, "api", return_value=count),
+                  patch.object(r.time, "time", return_value=slot * 21600)):
+                seen.append(r.select({}))
+            self.assertEqual(len(seen[-1]), len(set(seen[-1])))
+            self.assertLessEqual(len(seen[-1]), 64)
+        self.assertTrue(seen[0] and max(seen[0]) <= 100)
+        self.assertTrue(seen[1] and min(seen[1]) > 100)
+
+    def test_complete_rotated_listing_wraps_once_and_leaves_history_ordered(self):
+        def lookup(path):
+            page = int(path.rsplit("=", 1)[1])
+            return list(range((page - 1) * 100, min(211, page * 100)))
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+              patch.object(r, "github", lookup), patch.object(r, "discovery_start", return_value=2)):
+            self.assertEqual(list(r.pages("pulls")), [*range(100, 211), *range(100)])
+            self.assertEqual(list(r.pages("pulls/7/reviews")), list(range(211)))
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+              patch.object(r, "github", lookup), patch.object(r, "discovery_start", return_value=7)):
+            self.assertEqual(list(r.pages("pulls")), list(range(211)))
+
+    def test_partial_evidence_cannot_pass_even_if_astra_can_fetch_comments(self):
+        self.astra_attestation()
+        r.run(7)
+        self.log.truncate(0)
+        self.log.seek(0)
+        pages = r.pages
+        counters = {"all": 0, "own": 0}
+
+        def intermittent(path):
+            if path == "pulls/7/comments":
+                counters["all"] += 1
+                if counters["all"] in (1, 2, 4, 5):
+                    raise TimeoutError
+            if "/reviews/" in path and path.endswith("/comments"):
+                counters["own"] += 1
+                return []
+            return pages(path)
+
+        with patch.object(r, "pages", intermittent), self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertGreaterEqual(counters["own"], 2)
+        self.assertNotIn("Three passing reviews", self.log.getvalue())
+        self.assertEqual(len(self.calls), 2)
+        r.run(7)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_original_metadata_required_for_current_local_inline_reviews(self):
+        row = self.astra_attestation()
+        note = dict(r.astra_comment(dict(FINDING, impact="Suggestion")), id=999, user=row["user"],
+                    commit_id=row["commit_id"], pull_request_review_id=row["id"],
+                    original_commit_id=row["commit_id"], original_line=2)
+        self.comments.append(note)
+        stamp = r.astra_discussions([note], [], [])
+        row["body"] = self.lookup["data"]["node"]["body"] = row["body"].split("<!-- astra-threads:")[0] + stamp
+        r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        for field in ("original_commit_id", "original_line"):
+            for value in (None, 3 if field == "original_line" else "e" * 40):
+                with self.subTest(field=field, value=value), patch.dict(note):
+                    if value is None:
+                        del note[field]
+                    else:
+                        note[field] = value
+                    self.assertTrue(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+                    with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
+                        self.assertEqual(r.select({}), [7])
+                    with self.assertRaises(r.Blocked):
+                        r.run(7)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_normal_push_during_final_readiness_read_stops_submission(self):
+        self.use_batch()
+        event = r.readiness_event
+
+        def moved(pr):
+            result = event(pr)
+            if any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects):
+                self.pr["head"]["sha"] = "e" * 40
+            return result
+        with patch.object(r, "readiness_event", moved), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(self.pr["head"]["sha"], "e" * 40)
+        self.assertFalse(self.jobs)
+
+    def test_terminal_batch_and_damaged_post_retire_priority_without_passing(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        answer = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        self.change_output = lambda row: row["response"]["candidates"][0]["content"]["parts"][0].update(
+            text=json.dumps(answer))
+        self.states["1"] = "JOB_STATE_SUCCEEDED"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(r.outstanding(), {r.queue_id(self.pr)})
+        self.comments.clear()
+        self.states["2"] = "JOB_STATE_FAILED"
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertFalse(r.outstanding())
+        self.assertEqual((len(self.jobs), len(self.reviews)), (2, 1))
+
     def test_final_snapshot_must_include_astra_only_suggestion(self):
         row = self.astra_attestation()
         note = dict(r.astra_comment(dict(FINDING, impact="Suggestion")), id=999, user=row["user"],
@@ -947,6 +1125,7 @@ class ReviewTests(unittest.TestCase):
         row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
         self.assert_unverified_astra(digest)
         comment = dict(result["comments"][0], id=901, user=row["user"], commit_id=row["commit_id"],
+                       original_commit_id=row["commit_id"], original_line=2,
                        pull_request_review_id=row["id"])
         self.comments.append(comment)
         self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
@@ -1918,9 +2097,12 @@ class ReviewTests(unittest.TestCase):
             row = self.astra_attestation()
             row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
             comment = {"id": 102, "user": row["user"], "path": thread["path"], "body": thread["body"],
-                       "commit_id": row["commit_id"], "pull_request_review_id": row["id"], "subject_type": "file"}
+                       "commit_id": row["commit_id"], "original_commit_id": row["commit_id"],
+                       "pull_request_review_id": row["id"], "subject_type": "file"}
             self.comments.append(comment)
             self.assertEqual(r.local_input(7, "collect")["reviews"][r.ASTRA]["verdict"], "FAIL")
+            with patch.dict(comment, original_commit_id="e" * 40):
+                self.assert_unverified_astra()
             with patch.dict(comment, pull_request_review_id=98):
                 self.assert_unverified_astra()
 
@@ -2385,7 +2567,7 @@ class ReviewTests(unittest.TestCase):
             if path.startswith("pulls/7/comments?"):
                 raise TimeoutError
             return self.github("/repos/owner/repo/" + path, body)
-        with patch.object(r, "github", side_effect=outage):
+        with patch.object(r, "github", side_effect=outage), self.assertRaisesRegex(r.Blocked, "discussion"):
             r.run(7)
         self.assertEqual(len(self.reviews), 4)
         self.assertEqual(len(self.calls), 4)
@@ -2686,7 +2868,7 @@ class ReviewTests(unittest.TestCase):
         def slow(*args, evidence):
             clock[0] += 60
             if clock[0] <= 120:
-                evidence["digest"] = "a" * 64
+                evidence.update(digest="a" * 64, reviews=[], comments=[])
                 return dict.fromkeys(r.MODELS, "PASS")
             raise TimeoutError
         with (patch.object(r, "pages", return_value=candidates), patch.object(r, "outstanding", return_value=set()),
@@ -2705,7 +2887,7 @@ class ReviewTests(unittest.TestCase):
             value = next(results)
             if isinstance(value, r.ScanExpired):
                 raise value
-            evidence["digest"] = "a" * 64
+            evidence.update(digest="a" * 64, reviews=[], comments=[])
             return value
 
         with (patch.object(r, "pages", return_value=candidates),
@@ -3228,8 +3410,9 @@ class ReviewTests(unittest.TestCase):
                 raise TimeoutError
             return self.github("/repos/owner/repo/" + path, body)
         with patch.object(r, "github", outage):
-            r.run(7)
-            r.run(7)
+            for _ in range(2):
+                with self.assertRaisesRegex(r.Blocked, "discussion"):
+                    r.run(7)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(len(self.reviews), 3)
 
