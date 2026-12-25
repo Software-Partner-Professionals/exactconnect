@@ -28,6 +28,13 @@ the existing maintainer process.
   event for the same comparison must not duplicate reviews.
 - Surface a missing, blocked or failed review. A failed provider cannot pass
   another model's slot. Never approve a PR or change branch protections.
+- In Batch mode, reserve Gemini spend for a comparison with two verified GPT
+  passes. Submit each missing Gemini role once, leave pending work blocking
+  and reconcile it on a later run. A failed or ambiguous job requires inspection.
+  Never fall back to online generation or keep a runner open for the queue.
+- Use separate private storage for each repository. Keep source, model output
+  and job identifiers out of logs. Reject mismatched results and recheck the
+  comparison before publication. Require all four passes as before.
 
 ## Verification plan
 
@@ -72,15 +79,25 @@ skips comparisons with four verified passes. It reuses recorded verdicts and
 requests only missing reviews. After three minutes the selector stops checking
 history and sends the remaining eligible PRs to their individual jobs for
 verification. Individual PR events bypass the batch limit.
-The review job starts the missing requests with one immutable packet. It
-publishes verified answers as they arrive. Requests have a shared 11-minute
-deadline. A late provider leaves a missing slot for the next retry. Only the
-main job can write reviews, so late answers cannot post after that deadline
-on their own.
+The workflow uses one immutable packet in two steps. The GPT sessions run
+independently. After verifying both signed passes on GitHub, the job submits
+each missing Gemini role to [Vertex Batch](https://docs.cloud.google.com/gemini/platform/models/consumption-options/batch-inference)
+in a separate single-request job. Neither receives the GPT results. An
+unverified, missing or failed GPT review blocks new Gemini requests.
+
+A pending batch leaves the run unsuccessful. The runner exits after submission.
+A scheduled scan or manual retry retrieves finished results, checks the job,
+request, role, model version, response ID and current PR, then posts each verified
+review. Each phase has an 11-minute runner deadline. Vertex may queue work
+for up to 72 hours and process it for up to another 24 hours. An updated
+comparison cannot use the old answers. Submitted work can still incur charges.
+The log reports input, answer and reasoning token counts for completed Gemini
+responses. Re-reading a response can log those counts again.
+
 To retry, choose **Actions → Four model reviews → Run workflow** on main
 and specify the PR number.
 The same comparison and acceptance text reuse the bot's posted reviews. Changing
-the base, head, pinned dependency, rendered reviewer instructions, response
+the base, head, pinned dependency, review mode, rendered instructions, response
 schema or review input starts a new round. Edits to
 stripped template comments or outer whitespace leave the review input unchanged.
 
@@ -104,22 +121,38 @@ Restrict it to the trusted default branch and control which workflows can use it
 Store `REVIEW_RECEIPT_KEY` only there. Generate a separate random key of at least
 32 bytes per repository. Both jobs use the environment without creating a deployment.
 [Reusable workflow callers](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
-must pass the secret by name as well as the four provider secrets below.
+pass the Google provider settings by name. The protected jobs read the
+receipt key and bucket from their repository's environment. Keep the OpenAI
+key there too. Never pass the receipt key from an unprotected caller.
 Verify that the OIDC subject for the environment matches the federation policy.
 
-Configure these Actions secrets separately for each repository.
+Configure the following Actions secrets separately for each repository.
 
 | Secret | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | Dedicated project key with access to both configured GPT models through the Responses API |
 | `REVIEW_WIF_PROVIDER` | Full Google Cloud workload identity provider resource name |
 | `REVIEW_SERVICE_ACCOUNT` | Email of the repository's dedicated inference service account |
+| `REVIEW_BATCH_BUCKET` | Name of this repository's private Cloud Storage bucket without a URI scheme |
 | `REVIEW_PROJECT` | Google Cloud project ID approved for global Vertex AI requests |
 
 Use [Workload Identity Federation](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines)
 with repository IDs, the approved workflow on main and GitHub-hosted runners.
-The service account needs prediction and service usage permissions. No Google
-service account key is needed. Confirm model availability and the latest Neon
+Grant the repository identity service usage and Vertex batch job creation and
+read access. Grant object creation and viewing only on its own bucket.
+Allow the Vertex service agent to read inputs and write outputs. Enforce
+public access prevention and uniform bucket access. Expire `reviews/` inputs,
+job references and outputs after seven days. Account for soft-delete retention.
+
+Preserve the empty JSON reservations under `claims/` outside that lifecycle
+rule. Their names are opaque digests. Atomic create-only writes prevent
+concurrent submissions, including after a lost response. An existing claim
+without a job reference, a failed job or an expired output blocks automatic
+resubmission. Inspect the private job history first. A maintainer can recover
+the exact job reference or complete a fresh reviewed comparison. Do not remove
+claims on a timer or enable online fallback.
+
+No Google service account key is needed. Confirm model availability and the latest Neon
 and Hydrogen IDs before rollout. Update the script and tests together, then
 pin the reviewed script commit in both checkout steps. Offline CI checks that
 the pins agree and point to the tested script. Update reusable workflow
@@ -159,7 +192,7 @@ changed or a model was retired. Only configured models can fill current slots.
 
 After rotating the key, check old reviews and discussions manually. For routine
 rotation, the protected environment can temporarily retain the last trusted key
-as `REVIEW_PREVIOUS_RECEIPT_KEY`. Reusable workflow callers can pass it by name.
+as `REVIEW_PREVIOUS_RECEIPT_KEY`.
 It only identifies earlier comparisons on the same head. Only the active key
 signs reviews, validates current verdicts and authenticates reusable discussions.
 Start a new comparison after rotation. If the previous key was compromised,

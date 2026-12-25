@@ -50,8 +50,8 @@ class ReviewTests(unittest.TestCase):
         self.stream = False
         completed = r.completed_reviews
 
-        def deliver(models, packet):
-            replies = completed(models, packet)
+        def deliver(models, packet, **kwargs):
+            replies = completed(models, packet, **kwargs)
             if self.stream:
                 yield from replies
             else:
@@ -146,6 +146,189 @@ class ReviewTests(unittest.TestCase):
         if "/reviews/" in route:
             return self.reviews[int(route.split("/")[-1]) - 1]
         raise AssertionError(path)
+
+    def use_batch(self):
+        os.environ.update(REVIEW_GEMINI_MODE="batch", REVIEW_BATCH_BUCKET="review-tests")
+        self.objects, self.jobs = {}, {}
+        self.states = {}
+        self.change_output = lambda row: None
+
+        def store(bucket, name, data=None, *, optional=False, listing=False):
+            self.assertEqual(bucket, "review-tests")
+            if listing:
+                return {"items": [{"name": name + "predictions.jsonl", "size": "123"}]}
+            if data is not None:
+                r.require(name not in self.objects, "Existing object")
+                self.objects[name] = json.loads(data)
+            if name.endswith("/predictions.jsonl"):
+                job = next(j for j in self.jobs.values()
+                           if name.startswith(j["outputInfo"]["gcsOutputDirectory"].split("/", 3)[-1]))
+                model = job["model"].split("/")[-1]
+                source = job["inputConfig"]["gcsSource"]["uris"][0].split("/", 3)[-1]
+                request = copy.deepcopy(self.objects[source]["request"])
+                row = {"status": "", "request": request,
+                       "response": {"responseId": "session-" + model, "modelVersion": model + "@default",
+                                    "candidates": [{"finishReason": "STOP", "content": {
+                                        "parts": [{"text": json.dumps(PASS)}]}}]}}
+                self.change_output(row)
+                return row
+            if optional:
+                return self.objects.get(name)
+            return self.objects[name]
+
+        def provider(host, path, token, body=None, headers=None):
+            if host != "aiplatform.googleapis.com":
+                return self.api(host, path, token, body, headers)
+            self.assertEqual(token, "vertex-test")
+            self.assertEqual(headers, {"x-goog-user-project": "test-project"})
+            base = "/v1/projects/test-project/locations/global/batchPredictionJobs"
+            if body is not None:
+                self.assertEqual(path, base)
+                num = str(len(self.jobs) + 1)
+                job = dict(body, name="projects/123/locations/global/batchPredictionJobs/" + num,
+                           state="JOB_STATE_PENDING")
+                self.jobs[num] = job
+                return job
+            num = path.split("/")[-1]
+            self.assertEqual(path, base + "/" + num)
+            job = self.jobs[num]
+            job["state"] = self.states.get(num, "JOB_STATE_QUEUED")
+            folder = job["outputConfig"]["gcsDestination"]["outputUriPrefix"] + "prediction-1/"
+            job["outputInfo"] = {"gcsOutputDirectory": folder}
+            return job
+
+        for name, effect in (("storage", store), ("api", provider)):
+            stub = patch.object(r, name, side_effect=effect)
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def test_batch_waits_for_verified_gpt_passes(self):
+        self.use_batch()
+        self.answers["gpt-6.3-astra"] = FAIL
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.reviews), 2)
+        self.assertFalse(self.objects or self.jobs)
+
+    def test_batch_waits_for_missing_gpt(self):
+        self.use_batch()
+        del os.environ["OPENAI_API_KEY"]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(self.calls or self.objects or self.jobs)
+
+    def test_batch_reconciles_each_role_once(self):
+        self.use_batch()
+        for _ in range(2):
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.jobs), 2)
+        self.assertEqual(len(self.reviews), 2)
+        self.assertEqual({j["model"] for j in self.jobs.values()},
+                         {"publishers/google/models/gemini-4-neon", "publishers/google/models/gemini-4-hydrogen"})
+        requests = [o["request"] for o in self.objects.values() if "request" in o]
+        self.assertEqual(len(requests), 2)
+        self.assertNotEqual(requests[0]["systemInstruction"], requests[1]["systemInstruction"])
+        for request in requests:
+            self.assertEqual(request["contents"][0]["parts"][0]["text"], self.calls[0][1])
+        self.states["1"] = "JOB_STATE_SUCCEEDED"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 3)
+        self.states["2"] = "JOB_STATE_SUCCEEDED"
+        r.run(7)
+        r.run(7)
+        self.assertEqual((len(self.calls), len(self.jobs), len(self.reviews)), (2, 2, 4))
+        self.assertNotIn("session-gemini", self.log.getvalue() + str(self.reviews))
+
+    def test_batch_fails_closed_after_ambiguous_submission(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        for key in list(self.objects):
+            if key.startswith("reviews/"):
+                del self.objects[key]
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        self.assertEqual(len(self.reviews), 2)
+
+    def test_batch_session_cannot_repeat_an_earlier_phase(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        self.change_output = lambda row: row["response"].update(responseId="private-session-gpt-6.3-astra")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+        self.assertIn("reused a session", self.log.getvalue())
+
+    def test_batch_rejects_another_job_or_bucket(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        self.jobs["1"]["model"] = "publishers/google/models/other"
+        self.jobs["2"]["outputConfig"]["gcsDestination"]["outputUriPrefix"] = "gs://other/"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+
+    def test_immutable_objects_and_no_redirects(self):
+        with patch.object(r.http.client, "HTTPSConnection") as factory:
+            connection = factory.return_value
+            response = connection.getresponse.return_value
+            response.status = 412
+            with self.assertRaisesRegex(r.Blocked, "HTTP 412"):
+                r.storage("review-tests", "claims/slot", b"{}")
+            factory.assert_called_with("storage.googleapis.com", timeout=30)
+            method, path, body, _ = connection.request.call_args.args
+            self.assertEqual((method, body), ("POST", b"{}"))
+            self.assertIn("ifGenerationMatch=0", path)
+            self.assertIn("name=claims%2Fslot", path)
+            response.status = 404
+            self.assertIsNone(r.storage("review-tests", "marker", optional=True))
+            for status in (302, 403, 429):
+                response.status = status
+                with self.assertRaises(r.Blocked):
+                    r.storage("review-tests", "marker", optional=True)
+            response.status = 200
+            response.read.return_value = b'{"a":1,"a":2}'
+            with self.assertRaisesRegex(r.Blocked, "Duplicate"):
+                r.storage("review-tests", "predictions.jsonl")
+
+    def test_batch_rejects_late_answers(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        self.change_output = lambda row: setattr(self, "base_tip", "f" * 40)
+        with self.assertRaisesRegex(r.Blocked, "changed"):
+            r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual((len(self.calls), len(self.jobs)), (4, 4))
+
+    def test_batch_verifies_evidence_and_never_resubmits_failed_job(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_FAILED", "2": "JOB_STATE_SUCCEEDED"})
+        for change in (lambda row: row.update(status="private diagnostic"),
+                       lambda row: row["response"].update(modelVersion="unrelated"),
+                       lambda row: row["response"].update(responseId=""),
+                       lambda row: row["request"]["systemInstruction"].update(parts=[]),
+                       lambda row: row["request"]["contents"][0]["parts"][0].update(text="stale")):
+            self.change_output = change
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            self.assertEqual((len(self.jobs), len(self.reviews)), (2, 2))
+        self.assertNotIn("private diagnostic", self.log.getvalue())
 
     def test_live_base_drives_scan_rules_and_publication(self):
         r.run(7)

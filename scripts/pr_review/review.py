@@ -291,6 +291,8 @@ def round_key(pr, sdk):
     inputs = [pr["number"], pr["base"]["ref"], revisions(pr), sdk,
               *acceptance(pr), [(model, BRIEF.format(role=role)) for model, role in MODELS.items()],
               SCHEMA]
+    if batch_enabled():
+        inputs.append("vertex-batch-v1")
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
@@ -545,6 +547,133 @@ in evidence and use FAIL for blockers or BLOCKED if only suggestions remain.
 Use plain text without markup, URLs, mentions, private data or credentials."""
 
 
+def vertex_request(model, packet):
+    return {
+        "systemInstruction": {"parts": [{"text": BRIEF.format(role=MODELS[model])}]},
+        "contents": [{"role": "user", "parts": [{"text": packet}]}],
+        "generationConfig": {
+            "responseFormat": [{"text": {"mimeType": "APPLICATION_JSON", "schema": SCHEMA}}],
+            "maxOutputTokens": 8192,
+        },
+    }
+
+
+def vertex_answer(model, result):
+    require(len(result["candidates"]) == 1 and result["candidates"][0]["finishReason"] == "STOP",
+            "Vertex response incomplete")
+    parts = result["candidates"][0]["content"]["parts"]
+    text = "".join(part["text"] for part in parts if not part.get("thought"))
+    version = result["modelVersion"].removesuffix("@default")
+    return decode_answer(model, version, result.get("responseId", ""), text)
+
+
+def decode_answer(model, version, session, text):
+    require(re.fullmatch(re.escape(model) + r"(?:-\d[\d.-]*)?", version) and session.strip(),
+            "Provider did not confirm the requested model and session")
+    return version, session, json.loads(text, object_pairs_hook=unique_keys)
+
+
+def storage(bucket, name, data=None, *, optional=False, listing=False):
+    """Read one bounded object or reserve a new name. Never overwrite an earlier run."""
+    token = os.environ["VERTEX_ACCESS_TOKEN"]
+    encoded = quote(name, safe="")
+    path = f"/storage/v1/b/{bucket}/o"
+    if listing:
+        path += f"?prefix={encoded}&fields=items(name,size),nextPageToken&maxResults=20"
+    elif data is None:
+        path += f"/{encoded}?alt=media"
+    else:
+        path = f"/upload{path}?uploadType=media&ifGenerationMatch=0&name={encoded}"
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    conn = http.client.HTTPSConnection("storage.googleapis.com", timeout=30)
+    try:
+        conn.request("GET" if data is None else "POST", path, data, headers)
+        response = conn.getresponse()
+        if response.status == 404 and optional:
+            return None
+        require(response.status in (200, 201), f"Private storage returned HTTP {response.status}")
+        raw = response.read(2_000_001)
+        require(len(raw) <= 2_000_000, "Batch response exceeds limit")
+        value = json.loads(raw, object_pairs_hook=unique_keys)
+        require(isinstance(value, dict), "Invalid storage response")
+        if data is not None:
+            require(value["name"] == name, "Upload path mismatch")
+        return value
+    finally:
+        conn.close()
+
+
+def batch_review(model, packet, key):
+    """One immutable job per role and comparison. A later run consumes its single result."""
+    project = os.environ.get("REVIEW_PROJECT", "")
+    bucket = os.environ.get("REVIEW_BATCH_BUCKET", "")
+    token = os.environ.get("VERTEX_ACCESS_TOKEN")
+    require(token and re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project)
+            and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket),
+            "Configure the protected Vertex project, token and private bucket")
+    request = vertex_request(model, packet)
+    payload = (json.dumps({"request": request}, ensure_ascii=False) + "\n").encode()
+    scope = [os.environ["GITHUB_REPOSITORY"], key, model, hashlib.sha256(payload).hexdigest()]
+    # Reserve the slot separately from expiring source and results. Losing
+    # an acknowledgement or a job record must never cause a paid resubmit.
+    identifier = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+    prefix = f"reviews/{identifier}/"
+    source, marker = prefix + "input.jsonl", prefix + "job.json"
+    root = f"gs://{bucket}/"
+    target = root + prefix + "output/"
+    base = f"projects/{project}/locations/global/batchPredictionJobs"
+    headers = {"x-goog-user-project": project}
+    host = "aiplatform.googleapis.com"
+    config = {
+        "displayName": "review-" + identifier[:32],
+        "model": "publishers/google/models/" + model,
+        "inputConfig": {"instancesFormat": "jsonl", "gcsSource": {"uris": [root + source]}},
+        "outputConfig": {"predictionsFormat": "jsonl", "gcsDestination": {"outputUriPrefix": target}},
+    }
+    receipt = storage(bucket, marker, optional=True)
+    if receipt is None:
+        storage(bucket, f"claims/{identifier}", b"{}")
+        storage(bucket, source, payload)
+        job = api(host, f"/v1/{base}", token, config, headers)
+        storage(bucket, marker, json.dumps({"name": job["name"]}).encode())
+    else:
+        # Vertex can canonicalize the project ID to a numeric project number.
+        name = receipt["name"]
+        require(re.fullmatch(r"projects/(?:[0-9]+|" + re.escape(project)
+                             + r")/locations/global/batchPredictionJobs/[0-9]+", name),
+                "Invalid batch job reference")
+        job = api(host, f"/v1/{base}/{name.rsplit('/', 1)[1]}", token, headers=headers)
+        require(job["name"] == name, "Batch job identity changed")
+    require(all(job[k] == config[k] for k in config), "Batch job does not match this comparison")
+    if job["state"] in {"JOB_STATE_PENDING", "JOB_STATE_QUEUED", "JOB_STATE_RUNNING"}:
+        raise Blocked("Batch pending. Recheck on the next scan.")
+    require(job["state"] == "JOB_STATE_SUCCEEDED" and not job.get("partialFailures"),
+            "Batch incomplete. Inspect the private job before retrying.")
+    directory = job["outputInfo"]["gcsOutputDirectory"].rstrip("/") + "/"
+    require(directory.startswith(target), "Unexpected batch output directory")
+    folder = directory[len(root):]
+    listing = storage(bucket, folder, listing=True)
+    outputs = [i["name"] for i in listing.get("items", [])
+               if i["name"].endswith(".jsonl") and int(i["size"])]
+    require(not listing.get("nextPageToken") and len(outputs) == 1 and outputs[0].startswith(folder),
+            "Expected one complete batch result")
+    row = storage(bucket, outputs[0])
+    require(row.get("status") == "", "Vertex rejected the batch request")
+    contents = row["request"]["contents"]
+    require(len(contents) == 1 and contents[0]["role"] == "user"
+            and len(contents[0]["parts"]) == 1 and contents[0]["parts"][0]["text"] == packet,
+            "Result belongs to another review packet")
+    require(row["request"]["systemInstruction"]["parts"] == request["systemInstruction"]["parts"],
+            "Result belongs to another review role")
+    response = row["response"]
+    result = vertex_answer(model, response)
+    usage = response.get("usageMetadata", {})
+    counts = [usage.get(k, 0) for k in ("promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount")]
+    if usage and all(type(n) is int and n >= 0 for n in counts):
+        print(f"{model} batch tokens: input={counts[0]}, answer={counts[1]}, reasoning={counts[2]}")
+    return result
+
+
 def ask(model, packet):
     prompt = BRIEF.format(role=MODELS[model])
     if model.startswith("gpt-"):
@@ -568,22 +697,10 @@ def ask(model, packet):
         require(re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project), "Invalid Google project")
         result = api("aiplatform.googleapis.com",
                      f"/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent",
-                     os.environ["VERTEX_ACCESS_TOKEN"], {
-                         "systemInstruction": {"parts": [{"text": prompt}]},
-                         "contents": [{"role": "user", "parts": [{"text": packet}]}],
-                         "generationConfig": {
-                             "responseFormat": [{"text": {"mimeType": "APPLICATION_JSON", "schema": SCHEMA}}],
-                             "maxOutputTokens": 8192,
-                         },
-                     }, {"x-goog-user-project": project})
-        require(len(result["candidates"]) == 1 and result["candidates"][0]["finishReason"] == "STOP",
-                "Vertex response incomplete")
-        parts = result["candidates"][0]["content"]["parts"]
-        text = "".join(part["text"] for part in parts if not part.get("thought"))
-        version, session = result["modelVersion"], result["responseId"]
-    require(re.fullmatch(re.escape(model) + r"(?:-\d[\d.-]*)?", version) and session.strip(),
-            "Provider did not confirm the requested model and session")
-    return version, session, json.loads(text, object_pairs_hook=unique_keys)
+                     os.environ["VERTEX_ACCESS_TOKEN"], vertex_request(model, packet),
+                     {"x-goog-user-project": project})
+        return vertex_answer(model, result)
+    return decode_answer(model, version, session, text)
 
 
 def validate(value, schema=SCHEMA):
@@ -1018,7 +1135,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             known.update(dict.fromkeys(keys, thread))
 
 
-def completed_reviews(models, packet):
+def completed_reviews(models, packet, *, batch_key=None):
     # Workers have no publishing responsibilities. Their only output is a
     # private queue. A stuck socket must not keep this one-shot process alive.
     deadline = time.monotonic() + PROVIDER_BUDGET
@@ -1026,7 +1143,7 @@ def completed_reviews(models, packet):
 
     def request(model):
         try:
-            result = ask(model, packet)
+            result = ask(model, packet) if batch_key is None else batch_review(model, packet, batch_key)
         except (Blocked, *REQUEST_ERRORS) as error:
             result = error
         results.put((time.monotonic(), model, result))
@@ -1042,6 +1159,12 @@ def completed_reviews(models, packet):
             yield model, result
 
 
+def batch_enabled():
+    mode = os.environ.get("REVIEW_GEMINI_MODE", "online")
+    require(mode in ("batch", "online"), "Unsupported Gemini review mode")
+    return mode == "batch"
+
+
 def run(number):
     path = f"pulls/{int(number)}"
     pr = github(path)
@@ -1055,13 +1178,22 @@ def run(number):
     key = round_key(pr, sdk)
     sessions = set()
     done = previous(path, key, pr["head"]["sha"], sessions)
-    pending = [m for m in MODELS if m not in done]
-    if pending:
+    gpt = [m for m in MODELS if m.startswith("gpt-")]
+    gemini = [m for m in MODELS if m.startswith("gemini-")]
+    phases = [(gpt, None), (gemini, key)] if batch_enabled() else [(list(MODELS), None)]
+    for models, batch_key in phases:
+        pending = [m for m in models if m not in done]
+        if not pending:
+            continue
+        if batch_key and not all(done.get(m) == "PASS" for m in gpt):
+            print("Gemini deferred until both GPT reviews have verified passes.")
+            break
         known = None
         failed = False
         # History pagination can outlive a fork authorization or a ready PR.
         check_current(pr, sdk)
-        for model, result in completed_reviews(pending, packet):
+        options = {"batch_key": batch_key} if batch_key else {}
+        for model, result in completed_reviews(pending, packet, **options):
             try:
                 if isinstance(result, Exception):
                     raise result
@@ -1085,7 +1217,8 @@ def run(number):
                 failed = True
                 print(f"{model} publication unverified: {type(error).__name__}")
                 known = None
-        done = previous(path, key, pr["head"]["sha"])
+        sessions = set()
+        done = previous(path, key, pr["head"]["sha"], sessions)
         require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     check_current(pr, sdk)
     for model in MODELS:
