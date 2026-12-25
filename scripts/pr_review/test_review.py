@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import hashlib
 import io
 import itertools
 import json
@@ -44,6 +45,7 @@ class ReviewTests(unittest.TestCase):
         self.local_review.start()
         self.addCleanup(self.local_review.stop)
         self.pr = pull()
+        self.fork_events = []
         self.base_tip = None
         self.files = [FILE]
         self.snapshot = [FILE]
@@ -105,7 +107,7 @@ class ReviewTests(unittest.TestCase):
 
     def github(self, path, body):
         route = path.split("?")[0]
-        if route.endswith("/issues/7/events"):
+        if route.endswith(f"/issues/{self.pr['number']}/events"):
             return [dict(e, created_at="2026-01-01T00:00:00Z", id=i)
                     for i, e in enumerate(self.fork_events)]
         if route.endswith("/collaborators/reviewer/permission"):
@@ -170,7 +172,8 @@ class ReviewTests(unittest.TestCase):
         def store(bucket, name, data=None, *, optional=False, listing=False, page_token=""):
             self.assertEqual(bucket, "review-tests")
             if listing and name == "reviews/queue/":
-                return {"items": [{"name": k} for k in self.objects if k.startswith(name)]}
+                return {"items": [{"name": k, "timeCreated": f"2026-01-01T00:00:00.{i:06d}Z"}
+                                  for i, k in enumerate(self.objects) if k.startswith(name)]}
             if listing:
                 return {"items": [{"name": name + "predictions.jsonl", "size": "123"}]}
             if data is not None:
@@ -242,6 +245,112 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(set(r.MODELS), {"gemini-4-neon", "gemini-4-hydrogen"})
         self.assertEqual(r.ASTRA, "gpt-6.3-astra")
 
+    def test_return_to_ready_between_polls_restarts_wait(self):
+        self.use_batch()
+
+        def cycle(_):
+            if self.sleep.call_count == 10:
+                self.pr["draft"] = True
+                self.fork_events.append({"event": "convert_to_draft"})
+                self.pr["draft"] = False
+                self.fork_events.append({"event": "ready_for_review"})
+
+        self.sleep.side_effect = cycle
+        with self.assertRaisesRegex(r.Blocked, "quiet period"):
+            r.run(7)
+        self.assertFalse(self.jobs or self.objects)
+        self.sleep.reset_mock(side_effect=True)
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(self.sleep.call_count, 10)
+        self.assertEqual(len(self.jobs), 2)
+
+    def test_draft_during_submission_claim_keeps_claim_without_paid_call(self):
+        self.use_batch()
+        store = r.storage
+
+        def write(bucket, name, data=None, **options):
+            result = store(bucket, name, data, **options)
+            if name.startswith("claims/") and name.count("/") == 1 and data is not None:
+                self.pr["draft"] = True
+            return result
+
+        with patch.object(r, "storage", side_effect=write), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(self.calls or self.jobs)
+        self.assertTrue(any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects))
+
+    def test_local_attestation_accepts_original_crlf_only_when_unedited(self):
+        row = self.astra_attestation()
+        row["body"] = self.lookup["data"]["node"]["body"] = row["body"].replace("\n", "\r\n")
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "PASS")
+        self.assertEqual(r.astra_review(self.pr, None, "e" * 64, {"doc.md"})[0], "MISSING")
+        self.lookup["data"]["node"]["lastEditedAt"] = "yesterday"
+        with self.assertRaises(r.Blocked):
+            r.astra_review(self.pr, None, key, {"doc.md"})
+
+    def test_local_evidence_limit_matches_note_and_selection(self):
+        row = self.astra_attestation()
+        r.run(7)
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
+            for count in (1600, 1601):
+                evidence = "doc.md " + "x" * (count - 7)
+                note = r.supporting_text(dict(PASS, evidence=evidence), {"doc.md"})
+                body = r.astra_body(self.pr, None, key, "PASS", note)
+                row["body"] = self.lookup["data"]["node"]["body"] = body
+                if count == 1600:
+                    r.run(7)
+                    self.assertEqual(r.select({}), [])
+                else:
+                    self.assertEqual(r.select({}), [7])
+                    with self.assertRaisesRegex(r.Blocked, "Invalid or empty evidence"):
+                        r.run(7)
+
+    def test_local_raw_answer_requires_one_document_and_unique_keys(self):
+        self.local_review.stop()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.json"
+            path.write_text(json.dumps(r.local_input(7, "astra-input")))
+            raw = json.dumps(PASS)
+            with patch.object(r.sys, "stdin", io.StringIO(raw)):
+                result = r.local_input(7, "astra-note", path)
+            self.assertIn(" PASS -->", result["body"])
+            for invalid in (raw + json.dumps(FAIL), '{"verdict":"FAIL",' + raw[1:]):
+                with (patch.object(r.sys, "stdin", io.StringIO(invalid)),
+                      self.assertRaises((r.Blocked, ValueError))):
+                    r.local_input(7, "astra-note", path)
+
+    def test_collect_retains_blocked_feedback_without_passing_the_gate(self):
+        self.astra_attestation("BLOCKED")
+        model = next(iter(r.MODELS))
+        self.answers[model] = dict(FAIL, verdict="BLOCKED", findings=[dict(FINDING, impact="Suggestion")])
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        feedback = r.local_input(7, "collect")
+        self.assertTrue(feedback["blocked"])
+        self.assertEqual(len(feedback["reviews"]), 3)
+        for name in (model, r.ASTRA):
+            self.assertEqual(feedback["reviews"][name]["verdict"], "BLOCKED")
+        self.assertIn(FINDING["issue"], feedback["comments"][0]["body"])
+
+    def test_completed_replacement_retires_superseded_queue_hint(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertTrue(r.outstanding())
+        self.pr["title"] += " revised"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        claims = {k for k in self.objects if k.startswith("claims/")}
+        self.states.update({"3": "JOB_STATE_SUCCEEDED", "4": "JOB_STATE_SUCCEEDED"})
+        r.run(7)
+        self.assertFalse(r.outstanding())
+        self.assertEqual({k for k in self.objects if k.startswith("claims/")}, claims)
+
     def test_conversion_back_to_draft_stops_submission(self):
         self.use_batch()
         self.sleep.side_effect = lambda _: self.pr.update(draft=True)
@@ -306,6 +415,22 @@ class ReviewTests(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                             GITHUB_ACTOR="reviewer", GITHUB_TRIGGERING_ACTOR="reviewer", GITHUB_EVENT_PATH=str(event)):
                 yield
+
+    def test_manual_reservations_consume_the_same_pr_allowance(self):
+        self.use_batch()
+        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        for index in range(1, 4):
+            digest = str(index) * 64
+            manual = hashlib.sha256(f"manual-v1:{digest}:{digest}:{digest}".encode()).hexdigest()
+            self.objects[f"claims/rounds/{scope}/{index}"] = {"key": manual, "packet": digest}
+        with self.assertRaisesRegex(r.Blocked, "Three automatic rounds"):
+            r.run(7)
+        self.assertFalse(self.calls or self.jobs)
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        with self.dispatch(key), self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        self.assertIn(f"claims/rounds/{scope}/approved-{key}", self.objects)
 
     def test_manual_round_checks_human_actor_role_ref_and_exact_pr(self):
         key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
@@ -437,8 +562,13 @@ class ReviewTests(unittest.TestCase):
                         r.run(7)
                     self.reviews.remove(row)
         self.assertEqual(len(self.calls), 2)
-        self.reviews.append(dict(passed, id=81, body="Unrelated maintainer comment"))
-        r.run(7)
+        unrelated = dict(passed, id=81, body="Unrelated maintainer comment")
+        self.reviews.append(unrelated)
+        with patch.object(r, "unedited_submission", return_value=True):
+            r.run(7)
+        with (patch.object(r, "unedited_submission", side_effect=lambda row: row["id"] != 81),
+              self.assertRaisesRegex(r.Blocked, "Ambiguous local")):
+            r.run(7)
 
     def test_astra_requires_canonical_visible_evidence(self):
         row = self.astra_attestation()
@@ -1001,8 +1131,11 @@ class ReviewTests(unittest.TestCase):
     def test_queue_pages_keep_other_rounds_and_ignore_unrelated_objects(self):
         name = "reviews/queue/" + r.queue_id(self.pr) + "/"
         first, second = name + "a" * 64, name + "b" * 64
-        pages = [{"items": [{"name": first + "/done"}], "nextPageToken": "next/+"},
-                 {"items": [{"name": first + "/pending"}, {"name": second + "/pending"}, {"name": "unrelated"}]}]
+        early = "2026-01-01T00:00:00Z"
+        later = "2026-01-01T00:00:01Z"
+        pages = [{"items": [{"name": first + "/done", "timeCreated": early}], "nextPageToken": "next/+"},
+                 {"items": [{"name": first + "/pending", "timeCreated": early},
+                            {"name": second + "/pending", "timeCreated": later}, {"name": "unrelated"}]}]
         with patch.object(r, "storage", side_effect=pages) as fetch:
             self.assertEqual(r.outstanding(), {r.queue_id(self.pr)})
             fetch.assert_called_with("review-tests", "reviews/queue/", listing=True, page_token="next/+")

@@ -117,7 +117,9 @@ a prefix and the SHA-256 digest of the complete UTF-8 path.
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Each scheduled scan prioritizes
-eligible PRs with outstanding batches. The remaining slots rotate through
+eligible PRs with outstanding batches. A newer completed comparison on the
+same head retires earlier queue hints without touching spending records.
+The remaining slots rotate through
 up to 64 other PRs every six hours, ordered by PR number. If outstanding
 PRs alone exceed the [256-job matrix limit](https://docs.github.com/en/actions/reference/limits),
 the selector warns and rotates through them. Dispatch urgent PRs individually.
@@ -126,7 +128,11 @@ individual jobs. A verified 3/3 comparison needs no further work.
 
 For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
-model call. The per-PR concurrency group keeps the latest waiting job.
+model call. The runner compares issue events at both ends of the wait to
+catch a draft-to-ready cycle between polls. The per-PR concurrency group
+keeps the latest waiting job. The runner checks eligibility again after
+writing each submission claim. A failed check leaves the claim in place
+for manual reconciliation without sending a paid request.
 Before each submission, reply and review, the runner rebuilds the comparison
 key, including the rendered diff, and checks eligibility again.
 Switching a PR to draft cannot cancel work already accepted by Vertex.
@@ -196,8 +202,10 @@ round limits and spending approvals in force.
    required SDK rules in one UTF-8 packet. Record its SHA-256 digest privately.
    If any reviewer cannot inspect the complete change, including binary
    content, split it into independently reviewable PRs or keep it blocked.
-   Never truncate a packet to fit.
-4. Verify readiness and pins again. Give each fresh, isolated reviewer the
+   Never truncate a packet to fit. Include the pinned implementation and
+   check results when acceptance depends on another repository.
+4. Reserve the comparison using the [shared round ledger](#manual-spending-approval).
+   Verify readiness and pins again. Give each fresh, isolated reviewer the
    identical packet and its own role. Use separate Vertex Batch jobs for the
    Gemini pair and read-only local sessions for GPT. Check model identity,
    session independence, input digest and completion before accepting a verdict.
@@ -207,6 +215,39 @@ round limits and spending approvals in force.
    posts, verify fixes and rerun review after changes. Manual posts cannot
    satisfy a required signed CI check. Keep the PR blocked until all
    [merge requirements](../ENGINEERING.md#merge-authority) are met.
+
+### Manual spending approval
+
+Use the protected bucket for this repository. Keep the decision, hashes,
+job references and review data private. Use lowercase SHA-256 hex
+digests over the exact UTF-8 bytes throughout.
+
+1. Compute the packet digest and the digests of the final Neon and Hydrogen
+   JSONL inputs. Hash the ASCII string
+   `manual-v1:PACKET:NEON:HYDROGEN` with those three digests substituted.
+   This is the manual key. The packet binds the repository, PR number,
+   base, head, applicable SDK pin, requirements and full diff.
+2. Hash `OWNER/REPOSITORY#NUMBER` using GitHub's exact repository name.
+   Under `claims/rounds/<scope hash>/`, inspect slots `1`, `2`, `3` and
+   `approved-<manual key>`. Reconcile prior manual and automated submissions,
+   including any jobs predating this ledger. Reuse an existing reservation
+   and its results. Stop on missing history, uncertain state, mismatched
+   inputs or a concurrent review. Never reset the count on a new head.
+3. Record an explicit maintainer decision for the PR, revisions, packet
+   digest, manual key and one pair before spending. When the workflow
+   cannot print an approval key, use this private decision for that
+   comparison only. Never dispatch an unsupported comparison.
+4. After five stable minutes, create the first unused numbered slot or,
+   after all three, `approved-<manual key>`. Use `ifGenerationMatch=0`
+   and the same JSON record as CI, with `key` set to the manual key and
+   `packet` to the packet digest. Read it back. A conflict requires
+   reconciliation. A manual reservation uses a slot even if only one
+   job starts. A later automated comparison sees the same spent slots.
+5. For each model create a separate immutable claim under
+   `claims/manual/<scope hash>/<manual key>/<model>` before its request.
+   Recheck readiness, authorization and pins immediately before sending.
+   Save the returned job reference privately. A claim without a confirmed
+   outcome requires investigation. Never submit that job again on a retry.
 
 ### Local Astra review and grouped fixes
 
@@ -231,11 +272,13 @@ structured answer privately as `answer.json` in the same directory.
 Do not pass the GitHub token to the model.
 
 ```bash
-jq -n --slurpfile input "$work/input.json" --slurpfile answer "$work/answer.json" \
-  '{key: $input[0].key, answer: $answer[0]}' > "$work/result.json"
 GH_TOKEN="$(gh auth token)" python3 -I "$review_script" astra-note \
-  < "$work/result.json" > "$work/note.json"
+  "$work/input.json" \
+  < "$work/answer.json" > "$work/note.json"
 ```
+
+Pass the original answer directly. The parser rejects duplicate object
+keys and trailing JSON documents. Reformatting it first can hide conflicts.
 
 A maintainer verifies the findings and submits one COMMENT review on the
 given commit using the generated body unchanged. Attach distinct findings
@@ -244,16 +287,21 @@ the author's permission, original unedited review, comparison key, model,
 verdict and pins. For PASS, CI also verifies the cited path against the
 changed files and checks for a supporting observation beyond the verdict.
 The observation must be visible and use the exact formatting from `astra-note`.
-The maintainer verifies the claim and the local session itself. A recognizable
-review with a missing or damaged marker requires manual reconciliation before
-a replacement can count. Inspect the original record and start a fresh head
-if its identity cannot be verified. Reconcile CI after posting.
+The maintainer verifies the claim and the local session itself. An edited
+maintainer review on this head requires reconciliation even if both the
+heading and marker disappeared. CRLF and LF are equivalent for parsing.
+CI checks edit history against the original body. Inspect the original
+record and start a fresh head if its identity cannot be verified.
+Reconcile CI after posting.
 
 ```bash
 GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect > "$work/feedback.json"
 ```
 
-Only the implementation session reads this untrusted feedback. Check all
+Only the implementation session reads this untrusted feedback. A complete
+set can include a BLOCKED verdict and retained findings. If `blocked` is true,
+use the feedback for triage only. Reconcile the missing evidence before
+pushing. Collection cannot turn a blocked result into a pass. Check all
 three reviews, current threads and human comments on GitHub. Resolve
 duplicates and verify each proposed fix against the source. Run the affected
 checks, make one commit with the confirmed fixes and push once to the same
