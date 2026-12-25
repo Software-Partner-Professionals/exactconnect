@@ -35,6 +35,10 @@ class Blocked(Exception):
     """Only trusted, non-sensitive diagnostics may go into workflow logs."""
 
 
+class TerminalBatch(Blocked):
+    """Vertex confirmed this job has ended without a retrievable result."""
+
+
 def require(condition, reason):
     if not condition:
         raise Blocked(reason)
@@ -309,14 +313,14 @@ def outstanding():
             return {identity for identity, _ in started - finished}
 
 
-def scan_candidates(ready):
+def scan_candidates(ready, *, prioritize=True):
     # Look up submitted work before rotating ordinary backfill. The matrix
     # remains bounded even if an entire page of jobs needs reconciliation.
     slot = int(time.time() // 21600)
     if len(ready) < 2:
         return ready
     queued, rest = [], []
-    active = outstanding() if os.environ.get("GITHUB_EVENT_NAME") == "schedule" else set()
+    active = outstanding() if prioritize and os.environ.get("GITHUB_EVENT_NAME") == "schedule" else set()
     # All eligible PRs target main. Resolve its tip and the SDK only once,
     # including when GitHub still lists a PR with a stale base SHA.
     if active:
@@ -327,10 +331,12 @@ def scan_candidates(ready):
             queued.append(pr)
         else:
             rest.append(pr)
-    if len(queued) > 256:
-        print("::warning::More than 256 outstanding PRs. Dispatch urgent PRs individually.")
-        start = (slot * 256) % len(queued)
-        return (queued[start:] + queued[:start])[:256]
+    # Even an ambiguous or unreachable job must not starve ordinary PRs.
+    capacity = 256 - min(len(rest), 64)
+    if len(queued) > capacity:
+        print("::warning::Outstanding PRs exceed the priority window. Dispatch urgent PRs individually.")
+        start = (slot * capacity) % len(queued)
+        queued = (queued[start:] + queued[:start])[:capacity]
     size = min(64, 256 - len(queued))
     if not rest or not size:
         return queued
@@ -351,22 +357,22 @@ def select(event):
                 "An approval requires one PR number and its exact comparison key")
     if number:
         require(re.fullmatch(r"[1-9][0-9]*", str(number)), "Enter a positive PR number")
-        candidates = [github(f"pulls/{number}")]
-    else:
-        ready = {pr["number"]: pr for pr in pages("pulls") if eligible(pr, candidate=True)}
-        candidates = scan_candidates([ready[n] for n in sorted(ready)])
-    pending = {pr["number"] for pr in candidates if eligible(pr, candidate=not number)}
-    if number or not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
-        return sorted(pending)
-    # Selection runs on the main thread of its own Ubuntu process. A hard
-    # deadline also interrupts a long paginated lookup. Per-PR jobs check
-    # history again for every candidate we could not rule out in time.
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return [pr["number"] for pr in candidates]
+        pr = github(f"pulls/{number}")
+        return [pr["number"]] if eligible(pr) else []
+    # Bound discovery as well as history. Keep a partial list in case
+    # either GitHub pagination or the queue lookup outlives the budget.
+    ready = {}
+    pending = None
     original = signal.signal(signal.SIGALRM, expire_scan)
     try:
-        signal.setitimer(signal.ITIMER_REAL, remaining)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+        for pr in pages("pulls"):
+            if eligible(pr, candidate=True):
+                ready[pr["number"]] = pr
+        candidates = scan_candidates([ready[n] for n in sorted(ready)])
+        pending = {pr["number"] for pr in candidates}
+        if not pending or os.environ.get("GITHUB_EVENT_NAME") not in ("schedule", "push"):
+            return sorted(pending)
         sdk = sdk_revision()
         for pr in candidates:
             if time.monotonic() >= deadline:
@@ -389,6 +395,11 @@ def select(event):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, original)
+    if pending is None:
+        require(ready, "Discovery incomplete. Retry the scan.")
+        print("::warning::Discovery incomplete. Dispatch any missing urgent PRs individually.")
+        candidates = scan_candidates([ready[n] for n in sorted(ready)], prioritize=False)
+        return [pr["number"] for pr in candidates]
     return [pr["number"] for pr in candidates if pr["number"] in pending]
 
 
@@ -912,6 +923,8 @@ def batch_review(model, packet, key, before_submit):
     require(all(job[k] == config[k] for k in config), "Batch job does not match this comparison")
     if job["state"] in {"JOB_STATE_PENDING", "JOB_STATE_QUEUED", "JOB_STATE_RUNNING"}:
         raise Blocked("Batch pending. Recheck on the next scan.")
+    if job["state"] in {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}:
+        raise TerminalBatch("Batch ended without a review. Reconcile the original job.")
     require(job["state"] == "JOB_STATE_SUCCEEDED" and not job.get("partialFailures"),
             "Batch incomplete. Inspect the private job before retrying.")
     directory = job["outputInfo"]["gcsOutputDirectory"].rstrip("/") + "/"
@@ -1029,6 +1042,15 @@ def by_bot(row):
     return (row.get("user") or {}).get("login") == BOT
 
 
+def original_location(row):
+    commit, line = row.get("original_commit_id"), row.get("original_line")
+    require(isinstance(commit, str) and re.fullmatch("[a-f0-9]{40}", commit), "Missing original commit")
+    if row.get("subject_type") == "file":
+        return commit, 0
+    require(type(line) is int and line > 0, "Missing original line")
+    return commit, line
+
+
 def receipt(path, key, model, verdict, body, comments, discussions, *, historical=False):
     # The bot login is shared by other workflows. Authenticate the comparison,
     # the model and all supporting comments, including replies on shared issues.
@@ -1045,11 +1067,12 @@ def receipt(path, key, model, verdict, body, comments, discussions, *, historica
         # remains stable for authenticating this discussion on later heads.
         if not historical:
             require(line and first["line"] == int(line), "Shared discussion moved")
-        entry = [first["path"], first["side"], first["original_line"], first["body"], row["body"]]
+        entry = [first["path"], first["side"], original_location(first), first["body"], row["body"],
+                 first["pull_request_review_id"]]
         if not by_bot(first):
             require(root != note and first["user"]["type"] == "User" and not first.get("in_reply_to_id"),
                     "Invalid local discussion")
-            entry.extend([first["user"]["id"], first["pull_request_review_id"], first["commit_id"]])
+            entry.append(first["user"]["id"])
         shared.append(entry)
     fields = [os.environ["GITHUB_REPOSITORY"], path, key, model, verdict, body, inline, shared]
     return hmac.digest(signing_key(), json.dumps(fields).encode(), "sha256").hex()
@@ -1070,13 +1093,19 @@ def verified_verdict(path, review, key, model, comments, *, historical=False):
     require(match, "Ambiguous review history")
     inline = [row for row in comments.values() if by_bot(row)
               and not row.get("in_reply_to_id") and row["pull_request_review_id"] == review["id"]]
+    for row in inline:
+        commit, line = original_location(row)
+        require(commit == review.get("commit_id") and (historical or line == row["line"]),
+                "Review discussion does not match the original commit and line")
     expected = receipt(path, key, model, match[1], body, inline, comments, historical=historical)
     require(hmac.compare_digest(match[2], expected), "Review or discussion changed")
     return "MANUAL" if "<!-- manual-anchor -->" in body.splitlines() else match[1]
 
 
-def bot_reviews(path):
+def bot_reviews(path, snapshot=None):
     for review in pages(path + "/reviews"):
+        if snapshot is not None:
+            snapshot.append(review)
         if by_bot(review) and review["state"] == "COMMENTED":
             yield dict(review, body=review["body"] or "")
 
@@ -1127,7 +1156,8 @@ def unedited_submission(review):
 def feedback_digest(key, pair, comments):
     """Match the maintainer's trusted CI log to the exact local snapshot."""
     reviews = [(model, pair[model]["id"], pair[model]["commit_id"], pair[model]["body"]) for model in MODELS]
-    fields = ("id", "pull_request_review_id", "in_reply_to_id", "path", "line", "original_line", "side", "body")
+    fields = ("id", "pull_request_review_id", "in_reply_to_id", "path", "line", "original_line",
+              "original_commit_id", "side", "body")
     roots = {int(i) for review in pair.values() for i in re.findall(
         r"^<!-- shared:(\d+):", review["body"], re.MULTILINE)}
     notes = sorted(([row.get(k) for k in fields] for row in comments if by_bot(row) or row["id"] in roots),
@@ -1142,7 +1172,8 @@ def previous(path, key, head, sessions=None, evidence=None):
         sessions = set()
     found = {}
     comments = None
-    for review in bot_reviews(path):
+    snapshot = [] if evidence is not None else None
+    for review in bot_reviews(path, snapshot):
         if review["commit_id"] != head:
             continue
         body = review["body"]
@@ -1204,6 +1235,8 @@ def previous(path, key, head, sessions=None, evidence=None):
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
     if evidence is not None and verified.keys() == MODELS.keys():
+        evidence["reviews"] = snapshot
+        evidence["comments"] = None if comments is None else list(comments.values())
         if comments is None:
             # Empty reviews were verified individually. Compare their exact
             # bodies and IDs, but never offer this as a full CI snapshot.
@@ -1250,9 +1283,12 @@ def attested_roots(path, comments):
                 continue
             require(review["state"] == "COMMENTED" and unedited_submission(review)
                     and body.startswith("<!-- astra-review:v1 "), "Unverified local discussion")
-            original = [dict(c, line=c.get("original_line", c.get("line")),
-                             commit_id=c.get("original_commit_id", c.get("commit_id")))
-                        if c.get("pull_request_review_id") == rid else c for c in comments.values()]
+            original = []
+            for comment in comments.values():
+                if comment.get("pull_request_review_id") == rid and not comment.get("in_reply_to_id"):
+                    commit, line = original_location(comment)
+                    comment = dict(comment, line=line, commit_id=commit)
+                original.append(comment)
             stamp = astra_stamp(review["body"].replace("\r\n", "\n"))
             check_astra_discussions(review, stamp, original)
         except (Blocked, *REQUEST_ERRORS):
@@ -1278,6 +1314,7 @@ def threads(path):
             recognizable.add(review["id"])
         if marker:
             try:
+                require(verified_identity(path, review, marker[1], marker[2]), "Unverified original review")
                 verified_verdict(path, review, marker[1], marker[2], comments, historical=True)
                 trusted.add(review["id"])
             except (Blocked, *REQUEST_ERRORS):
@@ -1504,7 +1541,8 @@ def astra_discussions(inline, shared, comments, notes=()):
 
     roots = {c["id"]: c for c in comments if not c.get("in_reply_to_id")}
     require(all(i in roots for i in shared), "Missing shared Astra discussion")
-    existing = [(i, roots[i].get("pull_request_review_id"), snapshot(roots[i])) for i in shared]
+    existing = [(i, roots[i]["pull_request_review_id"], original_location(roots[i]), snapshot(roots[i]))
+                for i in shared]
     require(len(notes) == len(shared) == len(set(shared)), "Invalid shared discussion mapping")
     payload = [sorted(snapshot(c) for c in inline), existing, list(notes)]
     digest = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
@@ -1544,13 +1582,15 @@ def check_astra_discussions(row, stamp, comments):
                 "Invalid shared discussion link")
 
 
-def astra_review(pr, sdk, key, files, comments=None):
+def astra_review(pr, sdk, key, files, comments=None, reviews=None):
     """A maintainer attests a local session. The runner never receives its credentials or session ID."""
     head = pr["head"]["sha"]
     marker = f"<!-- astra-review:v1 {key} "
     verified = []
     permissions = {}
-    for row in pages(f"pulls/{pr['number']}/reviews"):
+    if reviews is None:
+        reviews = pages(f"pulls/{pr['number']}/reviews")
+    for row in reviews:
         user = row.get("user") or {}
         body = (row.get("body") or "").replace("\r\n", "\n")
         if row["commit_id"] != head or row["state"] != "COMMENTED" or user.get("type") != "User":
@@ -1731,14 +1771,18 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
 def verify_passes(pr, sdk, key, files, evidence):
     """Use the same final checks for a successful job and a skipped candidate."""
     path = f"pulls/{pr['number']}"
-    verdict, _ = astra_review(pr, sdk, key, files)
+    verdict, original = astra_review(pr, sdk, key, files)
     require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
     # The local review lookup can span several pages. Reauthenticate the
     # pair and discussions against the snapshot reported to the maintainer.
     refreshed = {}
     pair = previous(path, key, pr["head"]["sha"], evidence=refreshed)
-    require(evidence and pair == dict.fromkeys(MODELS, "PASS") and refreshed == evidence,
+    require(evidence and pair == dict.fromkeys(MODELS, "PASS")
+            and all(refreshed.get(k) == evidence.get(k) for k in ("digest", "pair_only")),
             "Gemini feedback changed during Astra verification. Reconcile the reviews.")
+    # Use the same review and comment rows for all three final verdicts.
+    verdict, current = astra_review(pr, sdk, key, files, refreshed.get("comments"), refreshed.get("reviews"))
+    require(verdict == "PASS" and original == current, "Astra changed during verification")
     check_current(pr, sdk, key)
 
 
@@ -1756,6 +1800,7 @@ def run(number):
     sessions = set()
     evidence = {}
     done = previous(path, key, pr["head"]["sha"], sessions, evidence)
+    terminal = set()
     pending = [m for m in MODELS if m not in done]
     if pending:
         ready = reserve_round(pr, sdk, key, packet)
@@ -1779,6 +1824,8 @@ def run(number):
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
+                if isinstance(result, TerminalBatch):
+                    terminal.add(model)
                 if isinstance(result, Exception):
                     raise result
                 version, session, answer = result
@@ -1807,7 +1854,7 @@ def run(number):
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
-    if done.keys() == MODELS.keys():
+    if done.keys() | terminal == MODELS.keys():
         queue_mark(pr, key, "done", sdk)
     if "digest" in evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
         print("Verified Gemini feedback:", evidence["digest"])

@@ -151,7 +151,8 @@ class ReviewTests(unittest.TestCase):
             return self.snapshot
         if route.endswith("/replies"):
             root = int(route.split("/")[-2])
-            row = dict(body, id=len(self.comments) + 1, user={"login": r.BOT}, in_reply_to_id=root)
+            row = dict(body, id=len(self.comments) + 1, user={"login": r.BOT}, in_reply_to_id=root,
+                       pull_request_review_id=1000 + len(self.comments))
             self.comments.append(row)
             return row
         if route.endswith("/comments"):
@@ -164,7 +165,7 @@ class ReviewTests(unittest.TestCase):
             self.reviews.append(row)
             for comment in body["comments"]:
                 self.comments.append(dict(comment, id=len(self.comments) + 1, user=row["user"],
-                                          original_line=comment["line"],
+                                          original_line=comment["line"], original_commit_id=row["commit_id"],
                                           pull_request_review_id=row["id"], commit_id=row["commit_id"]))
             return row
         if "/reviews/" in route:
@@ -591,6 +592,112 @@ class ReviewTests(unittest.TestCase):
                             GITHUB_ACTOR="reviewer", GITHUB_TRIGGERING_ACTOR="reviewer", GITHUB_EVENT_PATH=str(event)):
                 yield
 
+    def test_final_snapshot_must_include_astra_only_suggestion(self):
+        row = self.astra_attestation()
+        note = dict(r.astra_comment(dict(FINDING, impact="Suggestion")), id=999, user=row["user"],
+                    commit_id=row["commit_id"], pull_request_review_id=row["id"],
+                    original_commit_id=row["commit_id"], original_line=2)
+        self.comments.append(note)
+        stamp = r.astra_discussions([note], [], [])
+        row["body"] = self.lookup["data"]["node"]["body"] = row["body"].split("<!-- astra-threads:")[0] + stamp
+        r.run(7)
+        original = r.astra_review
+        for event in ("push", "schedule", "job"):
+            for action in ("delete", "edit"):
+                def change(*args, action=action, **kwargs):
+                    result = original(*args, **kwargs)
+                    self.comments[:] = [] if action == "delete" else [dict(note, body="edited")]
+                    return result
+
+                with (self.subTest(event=event, action=action), patch.dict(os.environ, GITHUB_EVENT_NAME=event),
+                      patch.object(self, "comments", [note]), patch.object(r, "astra_review", change)):
+                    if event == "job":
+                        with self.assertRaises(r.Blocked):
+                            r.run(7)
+                    else:
+                        self.assertEqual(r.select({}), [7])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_history_rejects_mismatched_review_and_original_commit(self):
+        self.answers["gemini-4-neon"] = FAIL
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        root = self.comments[0]
+        review = next(row for row in self.reviews if row["id"] == root["pull_request_review_id"])
+        self.assertIn(r.finding_keys(FINDING)[0], r.threads("pulls/7"))
+        for row, field in ((review, "commit_id"), (root, "original_commit_id"), (root, "original_line")):
+            for value in (None, "d" * 40):
+                with self.subTest(field=field, value=value), patch.dict(row):
+                    if value is None:
+                        del row[field]
+                    else:
+                        row[field] = value
+                    self.assertIn(("doc.md", "RIGHT", 2), r.threads("pulls/7"))
+
+    def test_gemini_receipt_for_local_root_survives_another_push(self):
+        self.astra_attestation("FAIL")
+        inline = self.comments[0]
+        self.pr["head"]["sha"] = "e" * 40
+        inline.update(commit_id=self.pr["head"]["sha"], line=3)
+        other = dict(FINDING, line=2, issue="Another issue.", fix="Separate fix.")
+        self.answers["gemini-4-neon"] = dict(FAIL, findings=[dict(FINDING, line=3), other])
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.pr["head"]["sha"] = "f" * 40
+        inline.update(commit_id=self.pr["head"]["sha"], line=5)
+        self.assertIn(r.finding_keys(other)[0], r.threads("pulls/7"))
+        with patch.dict(inline, original_commit_id="d" * 40):
+            self.assertIn(("doc.md", "RIGHT", 2), r.threads("pulls/7"))
+
+    def test_astra_shared_stamp_requires_original_location(self):
+        inline = dict(r.astra_comment(FINDING), id=22, pull_request_review_id=12,
+                      original_commit_id="b" * 40, original_line=1)
+        stamp = r.astra_discussions([], [22], [inline], ["note"])
+        for field in ("original_commit_id", "original_line"):
+            with patch.dict(inline, {field: 2 if field == "original_line" else "d" * 40}):
+                self.assertNotEqual(stamp, r.astra_discussions([], [22], [inline], ["note"]))
+            with patch.dict(inline), self.assertRaises(r.Blocked):
+                del inline[field]
+                r.astra_discussions([], [22], [inline], ["note"])
+
+    def test_priority_retired_only_after_final_provider_outcome(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states["1"] = "JOB_STATE_FAILED"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(r.outstanding(), {r.queue_id(self.pr)})
+        self.states["2"] = "JOB_STATE_SUCCEEDED"
+        for _ in range(2):
+            with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+                r.run(7)
+            self.assertEqual(r.outstanding(), set())
+            self.assertEqual((len(self.jobs), len(self.reviews)), (2, 1))
+
+    def test_priority_does_not_starve_backfill(self):
+        ready = [pull(n) for n in range(1, 258)]
+        active = {r.queue_id(pr) for pr in ready[:-1]}
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(r, "outstanding", return_value=active):
+            selected = r.scan_candidates(ready)
+            self.assertEqual(len(selected), 256)
+            self.assertIn(ready[-1], selected)
+
+    def test_interrupted_discovery_returns_known_candidates(self):
+        def slow_pages(*args):
+            yield from [pull(n) for n in range(1, 72)]
+            self.assertGreater(r.signal.getitimer(r.signal.ITIMER_REAL)[0], 0)
+            raise r.ScanExpired
+
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(r.time, "time", return_value=0),
+              patch.object(r, "pages", slow_pages)):
+            self.assertEqual(r.select({}), list(range(1, 65)))
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+              patch.object(r, "pages", return_value=[pull(1), pull(2)]),
+              patch.object(r, "outstanding", side_effect=r.ScanExpired)):
+            self.assertEqual(r.select({}), [1, 2])
+        self.assertEqual(r.signal.getitimer(r.signal.ITIMER_REAL)[0], 0)
+
     def test_bulk_selection_rechecks_discussions_and_live_comparison(self):
         self.answers["gemini-4-neon"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
         r.run(7)
@@ -777,6 +884,7 @@ class ReviewTests(unittest.TestCase):
         stamp = None
         if verdict == "FAIL":
             note = dict(r.astra_comment(FINDING), id=999, user=actor, commit_id=self.pr["head"]["sha"],
+                        original_line=2, original_commit_id=self.pr["head"]["sha"],
                         pull_request_review_id=79)
             self.comments.append(note)
             stamp = r.astra_discussions([note], [], [])
@@ -1246,6 +1354,7 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         findings = [dict(FINDING, issue=str(i) + "問題" * 795, fix=str(i) + "解決" * 795) for i in range(20)]
         self.comments.extend(dict(r.astra_comment(f), id=i, pull_request_review_id=91,
+                                  original_commit_id="b" * 40, original_line=2,
                                   user={"login": "owner"}) for i, f in enumerate(findings, 1))
         with tempfile.TemporaryDirectory() as work:
             source, mapping = Path(work) / "input.json", Path(work) / "shared.json"

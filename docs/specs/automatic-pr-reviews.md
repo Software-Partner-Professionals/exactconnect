@@ -43,9 +43,12 @@ Stop on missing, stale, negative or unverifiable evidence.
    claims or requests for the repair comparison before using the
    [bootstrap procedure](#manual-review-for-unsupported-comparisons).
    Never replace uncertain work. Investigate it first.
-3. On the rollout PR, a maintainer records the verified run, pins and review
-   links and explicitly activates the three-review requirement for future
-   comparisons on `main`. Review the evidence independently before relying
+3. A maintainer records the verified run, pins and review links on the
+   [SDK rollout PR](https://github.com/Software-Partner-Professionals/exactconnect/pull/8)
+   and explicitly activates the three-review requirement for future SDK
+   comparisons on `main`. Each consuming repository links its own rollout PR
+   in its engineering guide and records activation there independently.
+   Review the evidence independently before relying
    on that decision. A later outage does not reinstate manual substitution.
 
 ## Review loop
@@ -156,13 +159,21 @@ scan read the current target branch tip. Each scheduled scan prioritizes
 eligible PRs with outstanding batches. Queue hints include the live base, head, SDK revision and acceptance
 text in their hash. Changing the text drops the old priority. Restoring it
 brings back any still-pending work without another paid submission.
-The remaining slots rotate through up to 64 other PRs every six hours,
-ordered by PR number. If outstanding
-PRs alone exceed the [256-job matrix limit](https://docs.github.com/en/actions/reference/limits),
-the selector warns and rotates through them. Dispatch urgent PRs individually.
-After three minutes the selector leaves any remaining history checks to the
-individual jobs. To skip a PR, the selector verifies both Gemini discussions
-again after reading Astra and rechecks the live comparison before the deadline.
+Reserve up to 64 slots for other eligible PRs, rotating by PR number every
+six hours. Outstanding work uses the rest of the
+[256-job matrix](https://docs.github.com/en/actions/reference/limits).
+If the priority window fills, the selector warns and rotates through the
+outstanding PRs. A failed, cancelled or expired job never counts as a
+review. Retire the priority hint once every job has either produced a
+posted review or reached one of those terminal states. Keep failed
+comparisons blocked and reconcile them without resubmitting.
+The three-minute budget covers PR discovery, queue listing and history.
+On interrupted discovery, rotate through at most 64 known candidates
+without priority. If discovery fails before finding any eligible PR, the
+scan reports a failure. Dispatch missing urgent PRs individually.
+Leave unfinished history checks to the individual jobs. Before skipping
+or reporting success, verify Astra and both Gemini reviews against the
+same refreshed discussion list and recheck the live comparison.
 Missing or changed evidence leaves the PR in the matrix.
 
 For each new comparison the runner waits five minutes before reserving
