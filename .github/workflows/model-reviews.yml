@@ -19,12 +19,15 @@ on:
         type: boolean
         default: false
     secrets:
+      # Environment secrets are resolved inside the protected jobs.
       REVIEW_RECEIPT_KEY:
-        required: true
+        required: false
       REVIEW_PREVIOUS_RECEIPT_KEY:
         required: false
+      REVIEW_BATCH_BUCKET:
+        required: false
       OPENAI_API_KEY:
-        required: true
+        required: false
       REVIEW_PROJECT:
         required: true
       REVIEW_WIF_PROVIDER:
@@ -57,7 +60,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 435919db7e92337aca0c3bdbff0a3144f40f6ec4
+          ref: b348df271f424607ced1a20c6c0dc7d9704887b7
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -84,7 +87,7 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     environment: {name: model-reviews, deployment: false}
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write # Submit COMMENT reviews at the checked head.
@@ -94,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: 435919db7e92337aca0c3bdbff0a3144f40f6ec4
+          ref: b348df271f424607ced1a20c6c0dc7d9704887b7
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
@@ -116,5 +119,7 @@ jobs:
           REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
           REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REVIEW_GEMINI_MODE: batch
+          REVIEW_BATCH_BUCKET: ${{ secrets.REVIEW_BATCH_BUCKET }}
           VERTEX_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}
