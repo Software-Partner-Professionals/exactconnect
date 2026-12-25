@@ -18,7 +18,7 @@ The workflow cannot approve, merge, or push changes.
 
 ## Review loop
 
-Drafts wait. CI reuses work for the same comparison. On new input it waits
+Automation covers PRs targeting `main` only. Drafts wait. CI reuses work for the same comparison. On new input it waits
 five minutes, then starts both Gemini jobs together. After three automatic
 rounds, a maintainer decides whether to fund another. An isolated local
 Astra reviewer sees the same input without the Gemini feedback. A separate
@@ -120,7 +120,7 @@ a prefix and the SHA-256 digest of the complete UTF-8 path.
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Each scheduled scan prioritizes
-eligible PRs with outstanding batches. Queue hints include the acceptance
+eligible PRs with outstanding batches. Queue hints include the live base, head, SDK revision and acceptance
 text in their hash. Changing the text drops the old priority. Restoring it
 brings back any still-pending work without another paid submission.
 The remaining slots rotate through up to 64 other PRs every six hours,
@@ -132,9 +132,9 @@ individual jobs. A verified 3/3 comparison needs no further work.
 
 For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
-model call. The runner compares the latest relevant timeline event at both
-ends of the wait to catch draft cycles and force pushes back to the original
-head between polls. The per-PR concurrency group
+model call. The runner compares the PR edit history and the latest relevant timeline event at both
+ends of the wait and again before submission. This catches restored descriptions,
+title changes, retargeting, draft cycles and force pushes between polls. The per-PR concurrency group
 keeps the latest waiting job. The runner checks eligibility again after
 writing each submission claim. A failed check leaves the claim in place
 for manual reconciliation without sending a paid request.
@@ -175,16 +175,21 @@ comments or outer whitespace leave the review input unchanged.
 
 ### Manual review for unsupported comparisons
 
-Use this path when the workflow is absent from the base branch or a complete
-comparison cannot enter automation. Skip `astra-input`, `astra-note` and
-`collect` here. They require an automated packet and both bot reviews.
+Use this procedure to bootstrap adoption on a branch that still requires
+four manual reviews. Skip `astra-input`, `astra-note` and `collect` during
+bootstrap. They require an automated packet and both bot reviews.
+
+After adoption on `main`, manual inspection can inform triage. It cannot
+replace the two signed Gemini reviews. Split an unsupported comparison
+into independently reviewable PRs or keep it blocked. Restore a missing
+workflow before resuming automation. Other target branches retain their
+own rules.
 Never use a manual submission to replace a pending, failed or uncertain job.
 Reconcile existing work first. Keep fork authorization, the stability wait,
 round limits and spending approvals in force.
 
-1. Read the review rules on the target branch. Until this change lands, the
-   SDK requires GPT-6.3, GPT-6.2, Neon and Hydrogen. After adoption use the
-   three reviewers above. Include any required specialists in either case.
+1. Read the review rules on the target branch. Bootstrap requires GPT-6.3,
+   GPT-6.2, Neon and Hydrogen. Include any required specialists.
 2. Record the live target tip, head, applicable SDK commit and acceptance
    text. In a trusted local clone with both commits available, set `base` and
    `head` to the verified full commit IDs. Save the following files in a
@@ -200,8 +205,10 @@ round limits and spending approvals in force.
    git show "$base:docs/ENGINEERING.md" > "$work/ENGINEERING.md"
    ```
 
-3. Compare every path, mode and change count with the full paginated PR
-   inventory. Reconcile any difference with the live base. Inspect the diff
+3. Compare every path and change count with the full paginated PR inventory.
+   Verify modes against the raw diff headers and pinned Git trees using
+   `git ls-tree -r` at the merge base and head. Reconcile any difference with
+   the live base. Inspect the diff
    and rules for secrets, missing content and earlier feedback. Combine them
    with the repository, PR number, pins, title, acceptance text and any
    required SDK rules in one UTF-8 packet. Record its SHA-256 digest privately.
@@ -293,8 +300,18 @@ the command fails, the output changes or the earlier session cannot be
 verified. This rechecks the PR state, fork authorization and full comparison
 after triage. For example, switching to draft or pushing another head after
 the first note must prevent the second note. Submit one COMMENT on the
-given commit using the freshly generated body unchanged. Attach distinct findings
-to the affected lines or files and reference shared discussions. CI checks
+given commit using the freshly generated `body` and `comments` unchanged.
+Check that each finding has its own new comment or an existing discussion.
+
+For shared findings, supply the same optional second file argument to both
+`astra-note` runs. It maps one-based finding numbers to existing root comment
+IDs on the PR. For example, `{"2": 12345}` reuses comment 12345 for the second
+finding. Check that the existing issue and remedy cover the finding before
+using the mapping. The note records the root IDs and a digest of those roots
+and the generated comments. CI and `collect` recheck that evidence. Missing,
+moved or edited discussions require reconciliation. A specialist using the
+same model posts a separate review with a distinct role. Reserve the primary
+role and the attestation marker for `astra-note` alone. CI checks
 the author's permission, original unedited review, comparison key, model,
 verdict and pins. For PASS, CI also verifies the cited path against the
 changed files and checks for a supporting observation beyond the verdict.

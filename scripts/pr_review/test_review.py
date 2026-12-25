@@ -117,9 +117,16 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("HEAD_REF_FORCE_PUSHED_EVENT", body["query"])
                 self.assertEqual(body["variables"]["number"], self.pr["number"])
                 events = [e for e in self.fork_events if e["event"] in (
-                    "closed", "reopened", "ready_for_review", "convert_to_draft", "head_ref_force_pushed")]
+                    "closed", "reopened", "ready_for_review", "convert_to_draft", "head_ref_force_pushed",
+                    "renamed_title", "base_ref_changed", "base_ref_force_pushed")]
+                for name in ("RENAMED_TITLE_EVENT", "BASE_REF_CHANGED_EVENT", "BASE_REF_FORCE_PUSHED_EVENT",
+                             "userContentEdits", "lastEditedAt"):
+                    self.assertIn(name, body["query"])
                 nodes = [{"id": str(len(events))}] if events else []
-                return {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": nodes}}}}}
+                count = sum(e["event"] == "edited" for e in self.fork_events)
+                edits = {"totalCount": count, "nodes": [{"id": str(count)}] if count else []}
+                return {"data": {"repository": {"pullRequest": {
+                    "timelineItems": {"nodes": nodes}, "lastEditedAt": None, "userContentEdits": edits}}}}
             self.assertEqual(body["variables"]["id"], "node-one")
             self.assertIn("lastEditedAt", body["query"])
             return self.lookup
@@ -378,6 +385,52 @@ class ReviewTests(unittest.TestCase):
             self.assertIs(r.scan_candidates([*others, self.pr])[0], self.pr)
         self.assertEqual(len(self.jobs), 4)
 
+    def test_restore_title_description_or_target_between_polls(self):
+        self.use_batch()
+        for event in ("renamed_title", "edited", "base_ref_changed", "base_ref_force_pushed"):
+            with self.subTest(event=event):
+                self.sleep.reset_mock()
+
+                def cycle(_, event=event):
+                    if self.sleep.call_count == 10:
+                        self.fork_events.extend([{"event": event}] * 2)
+
+                self.sleep.side_effect = cycle
+                with self.assertRaisesRegex(r.Blocked, "quiet period"):
+                    r.run(7)
+                self.assertFalse(self.objects or self.calls or self.jobs)
+        self.sleep.side_effect = None
+        self.sleep.reset_mock()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(self.sleep.call_count, 10)
+        self.assertEqual(len(self.jobs), 2)
+
+    def test_only_main_has_adopted_the_review_policy(self):
+        other = pull(8)
+        other["base"]["ref"] = "legacy"
+        with patch.object(r, "pages", return_value=[self.pr, other]):
+            self.assertEqual(r.select({}), [7])
+        self.pr["base"]["ref"] = "legacy"
+        self.assertEqual(r.select({"number": 7}), [])
+        r.run(7)
+        self.assertFalse(self.calls)
+
+    def test_queue_priority_uses_live_target_and_sdk(self):
+        ready = [pull(n) for n in range(1, 66)]
+        active = {r.queue_id(ready[-1])}
+        with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+              patch.object(r, "outstanding", return_value=active), patch.object(r.time, "time", return_value=0)):
+            self.assertIs(r.scan_candidates(ready)[0], ready[-1])
+            self.base_tip = "f" * 40
+            self.assertNotIn(ready[-1], r.scan_candidates(ready))
+            self.base_tip = None
+            self.assertIs(r.scan_candidates(ready)[0], ready[-1])
+            os.environ["INCLUDE_SDK"] = "true"
+            self.assertNotIn(ready[-1], r.scan_candidates(ready))
+            active.add(r.queue_id(ready[-1], "c" * 40))
+            self.assertIs(r.scan_candidates(ready)[0], ready[-1])
+
     def test_force_push_back_to_same_head_between_polls(self):
         self.use_batch()
 
@@ -613,7 +666,13 @@ class ReviewTests(unittest.TestCase):
         key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
         actor = {"type": "User", "id": 13, "login": "reviewer"}
         self.role = {"role_name": "maintain", "user": actor}
-        body = r.astra_body(self.pr, None, key, verdict, r.supporting_text(PASS, {"doc.md"}))
+        stamp = None
+        if verdict == "FAIL":
+            note = dict(r.astra_comment(FINDING), id=999, user=actor, commit_id=self.pr["head"]["sha"],
+                        pull_request_review_id=79)
+            self.comments.append(note)
+            stamp = r.astra_discussions([note], [], [])
+        body = r.astra_body(self.pr, None, key, verdict, r.supporting_text(PASS, {"doc.md"}), stamp)
         self.lookup = {"data": {"node": {"id": "node-one", "body": body, "lastEditedAt": None}}}
         row = {"id": 79, "node_id": "node-one", "body": body, "user": actor,
                "commit_id": self.pr["head"]["sha"], "state": "COMMENTED"}
@@ -647,6 +706,60 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(self.jobs), 2)
         with patch.dict(os.environ, GITHUB_ACTIONS="true"), self.assertRaises(r.Blocked):
             r.local_input(7, "collect")
+
+    def test_astra_findings_must_survive_publication_and_collection(self):
+        self.local_review.stop()
+        with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
+            r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        with tempfile.TemporaryDirectory() as work:
+            input_path = Path(work) / "input.json"
+            input_path.write_text(json.dumps(r.local_input(7, "astra-input")))
+            with patch.object(r.sys, "stdin", io.StringIO(json.dumps(FAIL))):
+                result = r.local_input(7, "astra-note", input_path)
+        row = self.astra_attestation()
+        row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
+        with self.assertRaisesRegex(r.Blocked, "Astra discussion"):
+            r.local_input(7, "collect", ci_digest=digest)
+        comment = dict(result["comments"][0], id=901, user=row["user"], commit_id=row["commit_id"],
+                       pull_request_review_id=row["id"])
+        self.comments.append(comment)
+        self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        for change in ({"body": "edited"}, {"line": 3}, {"pull_request_review_id": 88},
+                       {"commit_id": "f" * 40}, {"user": {"id": 123}}):
+            with patch.dict(comment, change), self.assertRaisesRegex(r.Blocked, "Astra discussion"):
+                r.local_input(7, "collect", ci_digest=digest)
+
+    def test_shared_astra_finding_requires_the_original_thread(self):
+        self.local_review.stop()
+        self.answers["gemini-4-neon"] = FAIL
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        root = self.comments[0]
+        with tempfile.TemporaryDirectory() as work:
+            source, mapping = Path(work) / "input.json", Path(work) / "shared.json"
+            source.write_text(json.dumps(r.local_input(7, "astra-input")))
+            mapping.write_text(json.dumps({"1": root["id"]}))
+            with patch.object(r.sys, "stdin", io.StringIO(json.dumps(FAIL))):
+                result = r.local_input(7, "astra-note", source, shared_path=mapping)
+            self.assertEqual(result["comments"], [])
+            self.assertEqual(result["shared"], {"1": root["id"]})
+        row = self.astra_attestation()
+        row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
+        self.assertEqual(r.local_input(7, "collect")["reviews"][r.ASTRA]["verdict"], "FAIL")
+        for change in ({"body": "edited"}, {"id": 900}, {"in_reply_to_id": 333}):
+            with patch.dict(root, change), self.assertRaisesRegex(r.Blocked, "Astra discussion"):
+                r.local_input(7, "collect")
+
+    def test_unedited_specialist_is_distinct_from_primary_astra(self):
+        primary = self.astra_attestation()
+        specialist = dict(primary, id=90, body=f"**OpenAI · {r.ASTRA} · Security · PASS**")
+        self.reviews.append(specialist)
+        with patch.object(r, "unedited_submission", return_value=True):
+            r.run(7)
+            with (patch.dict(specialist, body=primary["body"].partition("\n\n")[2]),
+                  self.assertRaisesRegex(r.Blocked, "Ambiguous")):
+                r.run(7)
 
     def test_local_attestation_rejects_stale_untrusted_duplicate_or_edited_results(self):
         row = self.astra_attestation()

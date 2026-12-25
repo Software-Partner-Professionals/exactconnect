@@ -191,7 +191,11 @@ def readiness_event(pr):
     query = """query($owner:String!, $repo:String!, $number:Int!) {
       repository(owner:$owner, name:$repo) {
         pullRequest(number:$number) {
+          lastEditedAt
+          userContentEdits(first:1) { totalCount nodes { id } }
           timelineItems(last:1, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT,
+            BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT, RENAMED_TITLE_EVENT,
+            HEAD_REF_DELETED_EVENT, HEAD_REF_RESTORED_EVENT,
             CONVERT_TO_DRAFT_EVENT, CLOSED_EVENT, REOPENED_EVENT]) {
             nodes { ... on Node { id } }
           }
@@ -202,12 +206,14 @@ def readiness_event(pr):
     variables = {"owner": owner, "repo": repo, "number": pr["number"]}
     result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"], {"query": query, "variables": variables})
     require(not result.get("errors"), "Could not verify the readiness history")
-    rows = result["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+    pull = result["data"]["repository"]["pullRequest"]
+    rows = pull["timelineItems"]["nodes"]
+    edits = pull["userContentEdits"]
+    require(type(edits["totalCount"]) is int and edits["totalCount"] >= 0
+            and len(edits["nodes"]) == min(1, edits["totalCount"]), "Invalid edit history")
     require(isinstance(rows, list) and len(rows) <= 1, "Invalid readiness history")
-    if not rows:
-        return ""
-    require(rows[0]["id"], "Missing readiness event ID")
-    return rows[0]["id"]
+    require(all(row["id"] for row in rows + edits["nodes"]), "Missing readiness event ID")
+    return (rows, pull["lastEditedAt"], edits)
 
 
 def latest_label(pr):
@@ -234,7 +240,8 @@ def maintainer_label(pr):
 
 
 def eligible(pr, *, candidate=False):
-    if pr["state"] != "open" or pr["draft"] or not pr["head"]["repo"]:
+    # Only main has adopted this workflow and its three-review policy.
+    if pr["base"]["ref"] != "main" or pr["state"] != "open" or pr["draft"] or not pr["head"]["repo"]:
         return False
     if pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"]:
         return True
@@ -251,7 +258,7 @@ def expire_scan(*_):
     raise ScanExpired
 
 
-def queue_id(pr):
+def queue_id(pr, sdk=None):
     # Keep PR text, repository names and revisions out of the object names.
     # Match the currently active acceptance text. A completed replacement
     # must not erase the priority of pending work if its text is restored.
@@ -261,14 +268,14 @@ def queue_id(pr):
         # A malformed description must not interrupt selection of other PRs.
         # The comparison builder will reject this PR before submission.
         criteria = None
-    fields = [os.environ["GITHUB_REPOSITORY"], pr["number"], pr["head"]["sha"], pr["base"]["ref"], criteria]
+    fields = [os.environ["GITHUB_REPOSITORY"], pr["number"], revisions(pr), sdk, pr["base"]["ref"], criteria]
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def queue_mark(pr, key, state):
+def queue_mark(pr, key, state, sdk):
     """Create-only scheduling hints. Only claims and verified reviews govern work."""
     bucket = os.environ["REVIEW_BATCH_BUCKET"]
-    name = f"reviews/queue/{queue_id(pr)}/{key}/{state}"
+    name = f"reviews/queue/{queue_id(pr, sdk)}/{key}/{state}"
     if storage(bucket, name, optional=True) is None:
         storage(bucket, name, b"{}")
 
@@ -298,8 +305,13 @@ def scan_candidates(ready):
         return ready
     queued, rest = [], []
     active = outstanding() if os.environ.get("GITHUB_EVENT_NAME") == "schedule" else set()
+    # All eligible PRs target main. Resolve its tip and the SDK only once,
+    # including when GitHub still lists a PR with a stale base SHA.
+    if active:
+        tip = live_base(ready[0])["base"]["sha"]
+        sdk = sdk_revision()
     for pr in ready:
-        if active and queue_id(pr) in active:
+        if active and queue_id(dict(pr, base=dict(pr["base"], sha=tip)), sdk) in active:
             queued.append(pr)
         else:
             rest.append(pr)
@@ -1373,14 +1385,58 @@ def completed_reviews(models, packet, *, key, before_submit):
             yield model, result
 
 
-def astra_body(pr, sdk, key, verdict, evidence):
+def astra_comment(finding):
+    comment = {"path": finding["path"], "body": (
+        f"**[{finding['priority']}] {finding['impact']}** "
+        f"{plain(finding['issue'])} {plain(finding['fix'])}")}
+    if finding["side"] == "FILE":
+        comment["subject_type"] = "file"
+    else:
+        comment.update(side=finding["side"], line=finding["line"])
+    return comment
+
+
+def astra_discussions(inline, shared, comments):
+    """The unedited maintainer review binds both new comments and existing roots."""
+    def snapshot(row):
+        file_level = row.get("subject_type") == "file"
+        require(file_level or (row.get("side") in ("LEFT", "RIGHT") and type(row.get("line")) is int
+                               and row["line"] > 0), "Outdated Astra discussion")
+        return (row["path"], "FILE" if file_level else row["side"], 0 if file_level else row["line"],
+                row["body"].replace("\r\n", "\n"))
+
+    roots = {c["id"]: c for c in comments if not c.get("in_reply_to_id")}
+    require(all(i in roots for i in shared), "Missing shared Astra discussion")
+    existing = [(i, roots[i].get("pull_request_review_id"), snapshot(roots[i])) for i in shared]
+    payload = [sorted(snapshot(c) for c in inline), existing]
+    digest = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+    ids = ",".join(map(str, shared)) or "-"
+    return f"<!-- astra-threads:{len(inline)} {digest} {ids} -->"
+
+
+def astra_body(pr, sdk, key, verdict, evidence, discussions=None):
     base, head = revisions(pr)
+    stamp = discussions or astra_discussions([], [], [])
     return (f"<!-- astra-review:v1 {key} {verdict} -->\n\n"
             f"**OpenAI · {ASTRA} · {ASTRA_ROLE} · {verdict}**\n\n{evidence}\n\n"
-            f"Base {base} · Head {head}" + (f" · SDK {sdk}" if sdk else ""))
+            f"Base {base} · Head {head}" + (f" · SDK {sdk}" if sdk else "") + "\n" + stamp)
 
 
-def astra_review(pr, sdk, key, files):
+def check_astra_discussions(row, stamp, comments):
+    match = re.fullmatch(r"<!-- astra-threads:(\d{1,2}) ([a-f0-9]{64}) (-|[1-9]\d*(?:,[1-9]\d*)*) -->", stamp)
+    require(match, "Missing Astra discussion evidence")
+    shared = [] if match[3] == "-" else [int(i) for i in match[3].split(",")]
+    inline = [c for c in comments if c.get("pull_request_review_id") == row["id"]
+              and not c.get("in_reply_to_id")]
+    require(0 < len(inline) + len(shared) or " FAIL -->" not in row["body"].splitlines()[0],
+            "Missing blocking Astra discussion")
+    require(len(inline) + len(shared) <= 20 and all(
+        c["user"]["id"] == row["user"]["id"] and c["commit_id"] == row["commit_id"]
+        and c["id"] not in shared for c in inline), "Unexpected Astra discussion")
+    require(stamp == astra_discussions(inline, shared, comments), "Missing or changed Astra discussion")
+
+
+def astra_review(pr, sdk, key, files, comments=None):
     """A maintainer attests a local session. The runner never receives its credentials or session ID."""
     head = pr["head"]["sha"]
     marker = f"<!-- astra-review:v1 {key} "
@@ -1398,7 +1454,7 @@ def astra_review(pr, sdk, key, files):
         if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
             continue
         # An edit can remove both the marker and the visible model heading.
-        if "astra-review:" not in body and f"OpenAI · {ASTRA} · " not in body:
+        if "astra-review:" not in body and f"OpenAI · {ASTRA} · {ASTRA_ROLE} · " not in body:
             require(unedited_submission(row), "Ambiguous local review. Reconcile the original submission.")
             continue
         if not body.startswith(marker):
@@ -1411,7 +1467,8 @@ def astra_review(pr, sdk, key, files):
         require(verdict in ("PASS", "FAIL", "BLOCKED") and line == marker + verdict + " -->",
                 "Invalid local review marker")
         evidence = prose.partition("\n\n")[2].rpartition("\n\n")[0]
-        require(len(evidence.splitlines()) == 1 and body == astra_body(pr, sdk, key, verdict, evidence)
+        stamp = body.rpartition("\n")[2]
+        require(len(evidence.splitlines()) == 1 and body == astra_body(pr, sdk, key, verdict, evidence, stamp)
                 and unedited_submission(row), "Check the local Astra review and pins")
         # astra-note formats the cited path as a Markdown code span. Verify it
         # against this packet and require an observation after the path.
@@ -1426,12 +1483,15 @@ def astra_review(pr, sdk, key, files):
         validate(labels.get(label, "") + fact, STRING)
         require(plain(fact) == rendered, "Expected canonical astra-note evidence")
         check_fact(fact)
+        if comments is None:
+            comments = list(pages(f"pulls/{pr['number']}/comments"))
+        check_astra_discussions(row, stamp, comments)
         verified.append((verdict, row))
     require(len(verified) <= 1, "Multiple local reviews for one comparison. Reconcile manually.")
     return verified[0] if verified else ("MISSING", None)
 
 
-def local_input(number, action, input_path=None, ci_digest=None):
+def local_input(number, action, input_path=None, ci_digest=None, shared_path=None):
     """Return review data to a trusted local maintainer, never to Actions logs."""
     require(not os.environ.get("GITHUB_ACTIONS"), "Run local commands outside CI")
     path = f"pulls/{int(number)}"
@@ -1457,7 +1517,8 @@ def local_input(number, action, input_path=None, ci_digest=None):
                 pair[model] = row
                 verdicts[model] = status.split()[0]
     require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
-    verdict, astra = astra_review(pr, sdk, key, files)
+    comments = list(pages(path + "/comments")) if action == "collect" else None
+    verdict, astra = astra_review(pr, sdk, key, files, comments)
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
         expected = {"key": key, "model": ASTRA, "schema": SCHEMA,
@@ -1472,14 +1533,30 @@ def local_input(number, action, input_path=None, ci_digest=None):
                     "Astra reviewed another comparison or the input changed")
             answer = json.load(sys.stdin, object_pairs_hook=unique_keys)
             verify(answer, lines, files)
-            body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files))
-            result = {"commit_id": pr["head"]["sha"], "body": body, "findings": answer["findings"]}
+            # A maintainer can match a finding to an existing discussion by
+            # one-based index. Rebuild and compare this note before submitting.
+            refs = (json.loads(shared_path.read_bytes(), object_pairs_hook=unique_keys)
+                    if shared_path is not None else {})
+            findings = answer["findings"]
+            require(isinstance(refs, dict) and all(
+                i in {str(n + 1) for n in range(len(findings))} and type(v) is int and v > 0
+                for i, v in refs.items()), "Invalid shared discussion mapping")
+            inline, shared = [], []
+            for n, finding in enumerate(findings, 1):
+                if str(n) in refs:
+                    shared.append(refs[str(n)])
+                else:
+                    inline.append(astra_comment(finding))
+            roots = list(pages(path + "/comments")) if shared else []
+            stamp = astra_discussions(inline, shared, roots)
+            body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files), stamp)
+            result = {"commit_id": pr["head"]["sha"], "body": body, "findings": findings,
+                      "comments": inline, "shared": refs}
     else:
         require(astra, "Wait for a complete independent Astra review")
         require(all("<!-- manual-anchor -->" not in row["body"].splitlines() for row in pair.values()),
                 "Resolve blocked reviews before preparing a fix")
         verdicts[ASTRA] = verdict
-        comments = list(pages(path + "/comments"))
         # Only the trusted workflow can authenticate receipts. The maintainer
         # must take this digest from its log, never from PR content.
         matches = ci_digest is not None and feedback_digest(key, pair, comments) == ci_digest
@@ -1517,7 +1594,7 @@ def run(number):
         failed = False
         # History pagination can outlive a fork authorization or a ready PR.
         check_current(pr, sdk, key)
-        queue_mark(pr, key, "pending")
+        queue_mark(pr, key, "pending", sdk)
 
         # A reservation is not a submission. Only previously unsent jobs
         # reach this callback. Share one new wait across both retry workers.
@@ -1528,8 +1605,8 @@ def run(number):
             with wait_lock:
                 if ready is None:
                     ready = wait_for_quiet(pr, sdk, key)
-            require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
             check_current(pr, sdk, key)
+            require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
@@ -1562,7 +1639,7 @@ def run(number):
         print(f"{model}: {done.get(model, 'MISSING')}")
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     if done.keys() == MODELS.keys():
-        queue_mark(pr, key, "done")
+        queue_mark(pr, key, "done", sdk)
     if evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
         print("Verified Gemini feedback:", evidence["digest"])
     require(done == dict.fromkeys(MODELS, "PASS"),
@@ -1580,8 +1657,9 @@ def main():
             print("numbers=" + json.dumps(numbers), file=out)
     elif sys.argv[1:] == ["review"]:
         run(os.environ["PR_NUMBER"])
-    elif len(sys.argv) == 3 and sys.argv[1] == "astra-note":
-        print(json.dumps(local_input(os.environ["PR_NUMBER"], "astra-note", Path(sys.argv[2]))))
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == "astra-note":
+        mapping = Path(sys.argv[3]) if len(sys.argv) == 4 else None
+        print(json.dumps(local_input(os.environ["PR_NUMBER"], "astra-note", Path(sys.argv[2]), shared_path=mapping)))
     elif len(sys.argv) == 3 and sys.argv[1] == "collect":
         print(json.dumps(local_input(os.environ["PR_NUMBER"], "collect", ci_digest=sys.argv[2])))
     elif sys.argv[1:] in (["astra-input"], ["collect"]):
