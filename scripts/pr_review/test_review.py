@@ -591,6 +591,114 @@ class ReviewTests(unittest.TestCase):
                             GITHUB_ACTOR="reviewer", GITHUB_TRIGGERING_ACTOR="reviewer", GITHUB_EVENT_PATH=str(event)):
                 yield
 
+    def test_bulk_selection_rechecks_discussions_and_live_comparison(self):
+        self.answers["gemini-4-neon"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+        r.run(7)
+        for event in ("schedule", "push"):
+            for action in ("remove", "advance"):
+                def change(*args, action=action):
+                    if action == "remove":
+                        self.comments.clear()
+                    else:
+                        self.base_tip = "f" * 40
+                    return "PASS", {"id": 99}
+
+                with (self.subTest(event=event, action=action),
+                      patch.dict(os.environ, GITHUB_EVENT_NAME=event),
+                      patch.object(r, "outstanding", return_value=set()),
+                      patch.object(self, "comments", self.comments.copy()),
+                      patch.object(self, "base_tip", None)):
+                    self.assertEqual(r.select({}), [])
+                    with patch.object(r, "astra_review", change):
+                        self.assertEqual(r.select({}), [7])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_original_astra_commit_authenticates_carried_thread(self):
+        self.astra_attestation("FAIL")
+        inline = self.comments[0]
+        self.pr["head"]["sha"] = "e" * 40
+        inline.update(original_line=2, original_commit_id=inline["commit_id"],
+                      commit_id=self.pr["head"]["sha"], line=3)
+        self.answers["gemini-4-neon"] = dict(FAIL, findings=[dict(FINDING, line=3)])
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(self.comments[1]["in_reply_to_id"], inline["id"])
+
+    def test_damaged_local_review_header_reserves_the_original_location(self):
+        row = self.astra_attestation("FAIL")
+        self.pr["head"]["sha"] = "e" * 40
+        self.lookup["data"]["node"]["lastEditedAt"] = "2026-12-25T18:17:00Z"
+        for damaged in (row["body"].split("\n", 1)[1], "replaced"):
+            with patch.dict(row, body=damaged):
+                self.assertIn(("doc.md", "RIGHT", 2), r.threads("pulls/7"))
+                self.assertNotIn(("doc.md", "RIGHT", 3), r.threads("pulls/7"))
+
+    def test_collect_retains_both_reviews_on_discussion_timeout(self):
+        self.astra_attestation()
+        r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        pages = r.pages
+
+        def timeout(path):
+            if path.endswith("/comments"):
+                raise TimeoutError
+            return pages(path)
+
+        with patch.object(r, "pages", timeout):
+            preview = r.local_input(7, "collect", ci_digest=digest)
+        self.assertTrue(preview["blocked"])
+        self.assertFalse(preview["discussions_available"])
+        self.assertFalse(preview["ci_evidence_matches"])
+        self.assertEqual(preview["astra_status"], "UNVERIFIED")
+        self.assertEqual(set(preview["reviews"]), set(r.MODELS))
+        self.assertEqual(preview["comments"], [])
+
+    def test_manual_comparison_blocks_recovered_automation(self):
+        self.use_batch()
+        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        packet = r.comparison(self.pr, None)[0]
+        digest = hashlib.sha256(packet.encode()).hexdigest()
+        manual = {"key": "1" * 64, "packet": digest}
+        slot = f"claims/rounds/{scope}/1"
+        self.objects[slot] = manual
+        with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+            r.run(7)
+        self.assertEqual(self.objects, {slot: manual})
+        self.assertFalse(self.calls or self.jobs or self.sleep.called)
+
+    def test_manual_channel_blocks_enriched_packet_and_concurrent_reservations(self):
+        self.use_batch()
+        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        pins = ":".join((*r.revisions(self.pr), "-"))
+        path = f"claims/channel/{scope}/{hashlib.sha256(pins.encode()).hexdigest()}"
+        self.objects[path] = {"channel": "manual"}
+        with self.assertRaisesRegex(r.Blocked, "Reconcile manual"):
+            r.run(7)
+        self.assertFalse(self.calls or self.sleep.called)
+        self.objects.clear()
+
+        def reserve_manual(*args):
+            self.objects[path] = {"channel": "manual"}
+
+        with patch.object(r, "wait_for_quiet", reserve_manual), self.assertRaisesRegex(r.Blocked, "Existing object"):
+            r.run(7)
+        self.assertEqual(self.objects, {path: {"channel": "manual"}})
+        self.assertFalse(self.calls or self.jobs)
+
+    def test_resume_legacy_ci_reservation_claims_channel_before_sending(self):
+        self.use_batch()
+        packet = r.comparison(self.pr, None)[0]
+        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        self.objects[f"claims/rounds/{scope}/1"] = {
+            "key": r.round_key(self.pr, None, packet), "packet": hashlib.sha256(packet.encode()).hexdigest()
+        }
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        channels = [v for k, v in self.objects.items() if k.startswith("claims/channel/")]
+        self.assertEqual(channels, [{"channel": "ci"}])
+        self.assertEqual(sum(k.startswith("claims/rounds/") for k in self.objects), 1)
+
     def test_manual_reservations_consume_the_same_pr_allowance(self):
         self.use_batch()
         scope = hashlib.sha256(b"owner/repo#7").hexdigest()
@@ -861,7 +969,8 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         self.assertFalse(self.jobs)
         self.assertEqual(sum(name.endswith("/input.jsonl") for name in self.objects), 1)
-        self.assertFalse(any(k.startswith("claims/") and "/rounds/" not in k for k in self.objects))
+        self.assertFalse(any(k.startswith("claims/") and not k.startswith(("claims/rounds/", "claims/channel/"))
+                             for k in self.objects))
         with self.assertRaises(r.Blocked):
             r.run(7)
         self.assertEqual(len(self.jobs), 2)
@@ -2465,13 +2574,15 @@ class ReviewTests(unittest.TestCase):
         candidates = [pull(n) for n in range(1, 65)]
         clock = [0]
 
-        def slow(*args):
+        def slow(*args, evidence):
             clock[0] += 60
-            if clock[0] == 60:
+            if clock[0] <= 120:
+                evidence["digest"] = "a" * 64
                 return dict.fromkeys(r.MODELS, "PASS")
             raise TimeoutError
         with (patch.object(r, "pages", return_value=candidates), patch.object(r, "outstanding", return_value=set()),
               patch.object(r.time, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(r, "check_current"),
               patch.object(r, "previous", side_effect=slow)):
             self.assertEqual(r.select({}), list(range(2, 65)))
         self.assertLess(clock[0], 300)
@@ -2479,9 +2590,18 @@ class ReviewTests(unittest.TestCase):
     def test_interrupted_scan_enqueues_current_and_remaining_prs(self):
         os.environ["GITHUB_EVENT_NAME"] = "push"
         candidates = [pull(n) for n in range(1, 5)]
-        results = [{}, dict.fromkeys(r.MODELS, "PASS"), r.ScanExpired()]
+        results = iter([{}, dict.fromkeys(r.MODELS, "PASS"), dict.fromkeys(r.MODELS, "PASS"), r.ScanExpired()])
+
+        def interrupted(*args, evidence):
+            value = next(results)
+            if isinstance(value, r.ScanExpired):
+                raise value
+            evidence["digest"] = "a" * 64
+            return value
+
         with (patch.object(r, "pages", return_value=candidates),
-              patch.object(r, "previous", side_effect=results)):
+              patch.object(r, "check_current"),
+              patch.object(r, "previous", side_effect=interrupted)):
             self.assertEqual(r.select({}), [1, 3, 4])
 
     def test_linked_and_annotated_identifiers_are_private(self):

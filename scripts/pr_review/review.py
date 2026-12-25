@@ -375,10 +375,13 @@ def select(event):
                 pr = live_base(pr)
                 packet, _, files = comparison(pr, sdk)
                 key = round_key(pr, sdk, packet)
-                reviews = previous(f"pulls/{pr['number']}", key, pr["head"]["sha"])
-                if (reviews == dict.fromkeys(MODELS, "PASS")
-                        and astra_review(pr, sdk, key, files)[0] == "PASS"):
-                    pending.discard(pr["number"])
+                path = f"pulls/{pr['number']}"
+                evidence = {}
+                reviews = previous(path, key, pr["head"]["sha"], evidence=evidence)
+                if reviews == dict.fromkeys(MODELS, "PASS") and evidence.get("digest"):
+                    verify_passes(pr, sdk, key, files, evidence)
+                    if time.monotonic() < deadline:
+                        pending.discard(pr["number"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
     except (ScanExpired, Blocked, *REQUEST_ERRORS):
@@ -794,7 +797,20 @@ def reserve_round(pr, sdk, key, packet):
             require(str(inputs.get("pr")) == str(number) and inputs["approve_round"] == key,
                     "Approval does not match the current PR and comparison")
     scope = f"{os.environ['GITHUB_REPOSITORY']}#{number}"
-    root = "claims/rounds/" + hashlib.sha256(scope.encode()).hexdigest() + "/"
+    scope_hash = hashlib.sha256(scope.encode()).hexdigest()
+    root = f"claims/rounds/{scope_hash}/"
+    # Manual bootstrap packets can contain extra verification evidence. Bind
+    # their submission channel to the same revisions even when bytes differ.
+    pins = ":".join((*revisions(pr), sdk or "-"))
+    channel = f"claims/channel/{scope_hash}/{hashlib.sha256(pins.encode()).hexdigest()}"
+    owner = storage(bucket, channel, optional=True)
+    require(owner is None or owner == {"channel": "ci"}, "Reconcile manual work on these revisions")
+
+    def claim_channel():
+        if owner is None:
+            storage(bucket, channel, b'{"channel":"ci"}')
+            require(storage(bucket, channel) == {"channel": "ci"}, "Submission channel mismatch")
+
     record = {"key": key, "packet": hashlib.sha256(packet.encode()).hexdigest()}
     for index in range(1, AUTO_ROUNDS + 2):
         manual = index > AUTO_ROUNDS
@@ -807,11 +823,17 @@ def reserve_round(pr, sdk, key, packet):
             break
         if saved["key"] == key:
             require(saved == record, "Packet differs from the reserved comparison")
+            claim_channel()
             return
+        # Legacy reservations have no channel marker. An identical packet
+        # under an unknown key may already have incurred a manual charge.
+        require(owner is not None or saved["packet"] != record["packet"], "Reconcile the existing packet")
         require(not manual, "Mismatched manual approval")
 
     ready = wait_for_quiet(pr, sdk, key)
-    # ifGenerationMatch=0 also protects against concurrent dispatches.
+    # Claim the channel before the slot. A concurrent manual reservation
+    # must win or lose here, even for separately approved round keys.
+    claim_channel()
     storage(bucket, path, json.dumps(record).encode())
     print("Reserved a maintainer-approved round." if manual else f"Reserved automatic round {index}/{AUTO_ROUNDS}.")
     return ready
@@ -1181,8 +1203,13 @@ def previous(path, key, head, sessions=None, evidence=None):
             verified[model] = review
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
-    if evidence is not None and comments is not None and verified.keys() == MODELS.keys():
-        evidence["digest"] = feedback_digest(key, verified, comments.values())
+    if evidence is not None and verified.keys() == MODELS.keys():
+        if comments is None:
+            # Empty reviews were verified individually. Compare their exact
+            # bodies and IDs, but never offer this as a full CI snapshot.
+            evidence["pair_only"] = feedback_digest(key, verified, [])
+        else:
+            evidence["digest"] = feedback_digest(key, verified, comments.values())
     return found
 
 
@@ -1205,22 +1232,26 @@ def attested_roots(path, comments):
     """Authenticate previous local roots before matching their current locations."""
     candidates = {c.get("pull_request_review_id") for c in comments.values()
                   if not by_bot(c) and not c.get("in_reply_to_id") and c.get("line")}
+    marked = {c.get("pull_request_review_id") for c in comments.values()
+              if not c.get("in_reply_to_id") and "<!-- finding:" in c.get("body", "")}
     trusted, damaged = set(), set()
     if not candidates:
         return trusted, damaged
     for review in pages(path + "/reviews"):
         user = review.get("user") or {}
         rid = review["id"]
+        body = review.get("body") or ""
         if (rid not in candidates or user.get("type") != "User"
-                or not (review["body"] or "").startswith("<!-- astra-review:v1 ")):
+                or not (rid in marked or "astra-review:" in body or ASTRA_ROLE in body)):
             continue
         try:
             access = github(f"collaborators/{quote(user['login'], safe='')}/permission")
             if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
                 continue
-            require(review["state"] == "COMMENTED" and unedited_submission(review),
-                    "Unverified local discussion")
-            original = [dict(c, line=c.get("original_line", c.get("line")))
+            require(review["state"] == "COMMENTED" and unedited_submission(review)
+                    and body.startswith("<!-- astra-review:v1 "), "Unverified local discussion")
+            original = [dict(c, line=c.get("original_line", c.get("line")),
+                             commit_id=c.get("original_commit_id", c.get("commit_id")))
                         if c.get("pull_request_review_id") == rid else c for c in comments.values()]
             stamp = astra_stamp(review["body"].replace("\r\n", "\n"))
             check_astra_discussions(review, stamp, original)
@@ -1594,8 +1625,10 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                 pair[model] = row
                 verdicts[model] = status.split()[0]
     require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
-    comments = list(pages(path + "/comments")) if action == "collect" else None
+    comments = None
     try:
+        if action == "collect":
+            comments = list(pages(path + "/comments"))
         verdict, astra = astra_review(pr, sdk, key, files, comments)
     except (Blocked, *REQUEST_ERRORS):
         if action != "collect":
@@ -1678,10 +1711,11 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
         verdicts[ASTRA] = verdict
         # Only the trusted workflow can authenticate receipts. The maintainer
         # must take this digest from its log, never from PR content.
-        matches = ci_digest is not None and feedback_digest(key, pair, comments) == ci_digest
+        matches = comments is not None and ci_digest is not None and feedback_digest(key, pair, comments) == ci_digest
         result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
                   "ci_evidence_matches": matches,
+                  "discussions_available": comments is not None,
                   "manual_anchors": manual,
                   "astra_status": verdict,
                   "blocked": not astra or bool(manual) or not matches or "BLOCKED" in verdicts.values(),
@@ -1689,9 +1723,23 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                               for model, row in available.items()},
                   "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",
                                                        "path", "line", "side", "body")}
-                               for row in comments]}
+                               for row in comments or []]}
     check_current(pr, sdk, key)
     return result
+
+
+def verify_passes(pr, sdk, key, files, evidence):
+    """Use the same final checks for a successful job and a skipped candidate."""
+    path = f"pulls/{pr['number']}"
+    verdict, _ = astra_review(pr, sdk, key, files)
+    require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
+    # The local review lookup can span several pages. Reauthenticate the
+    # pair and discussions against the snapshot reported to the maintainer.
+    refreshed = {}
+    pair = previous(path, key, pr["head"]["sha"], evidence=refreshed)
+    require(evidence and pair == dict.fromkeys(MODELS, "PASS") and refreshed == evidence,
+            "Gemini feedback changed during Astra verification. Reconcile the reviews.")
+    check_current(pr, sdk, key)
 
 
 def run(number):
@@ -1761,18 +1809,11 @@ def run(number):
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     if done.keys() == MODELS.keys():
         queue_mark(pr, key, "done", sdk)
-    if evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
+    if "digest" in evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
         print("Verified Gemini feedback:", evidence["digest"])
     require(done == dict.fromkeys(MODELS, "PASS"),
             "Both Gemini reviews must pass. Check the PR and batch status.")
-    verdict, _ = astra_review(pr, sdk, key, files)
-    require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
-    # The local review lookup can span several pages. Reauthenticate the
-    # pair and discussions against the snapshot reported to the maintainer.
-    refreshed = {}
-    require(previous(path, key, pr["head"]["sha"], evidence=refreshed) == done and refreshed == evidence,
-            "Gemini feedback changed during Astra verification. Reconcile the reviews.")
-    check_current(pr, sdk, key)
+    verify_passes(pr, sdk, key, files, evidence)
     print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")
 
 

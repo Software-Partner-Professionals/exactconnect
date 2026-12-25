@@ -161,7 +161,9 @@ ordered by PR number. If outstanding
 PRs alone exceed the [256-job matrix limit](https://docs.github.com/en/actions/reference/limits),
 the selector warns and rotates through them. Dispatch urgent PRs individually.
 After three minutes the selector leaves any remaining history checks to the
-individual jobs. A verified 3/3 comparison needs no further work.
+individual jobs. To skip a PR, the selector verifies both Gemini discussions
+again after reading Astra and rechecks the live comparison before the deadline.
+Missing or changed evidence leaves the PR in the matrix.
 
 For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
@@ -282,13 +284,25 @@ digests over the exact UTF-8 bytes throughout.
    digest, manual key and one pair before spending. When the workflow
    cannot print an approval key, use this private decision for that
    comparison only. Never dispatch an unsupported comparison.
-4. After five stable minutes, create the first unused numbered slot or,
+4. After five stable minutes, claim the submission channel before taking
+   a slot. Join the full base, head and SDK commit IDs with a colon between
+   values. Use a single hyphen for an absent SDK pin. Hash the resulting
+   ASCII string with SHA-256 and use lowercase hex. Create
+   `claims/channel/<scope hash>/<revision hash>` with
+   `{"channel":"manual"}` and `ifGenerationMatch=0`. Verify the stored value.
+   CI uses the same path with `{"channel":"ci"}`. This prevents a second
+   submission through a different channel even when a manual packet has
+   additional evidence. On conflict, reconcile the original work. Never
+   replace the channel. Keep the chosen channel for these revisions.
+   Reconcile older manual reservations before enabling hosted scans.
+   Backfill missing channel markers for open manual comparisons first.
+5. Create the first unused numbered slot or,
    after all three, `approved-<manual key>`. Use `ifGenerationMatch=0`
    and the same JSON record as CI, with `key` set to the manual key and
    `packet` to the packet digest. Read it back. A conflict requires
    reconciliation. A manual reservation uses a slot even if only one
    job starts. A later automated comparison sees the same spent slots.
-5. For each model create a separate immutable claim under
+6. For each model create a separate immutable claim under
    `claims/manual/<scope hash>/<manual key>/<model>` before its request.
    Recheck readiness, authorization and pins immediately before sending.
    Save the returned job reference privately. A claim without a confirmed
@@ -409,7 +423,9 @@ available reviews and comments for triage. The `manual_anchors` list names
 the affected models and `blocked` remains true. If the independent local
 review is missing or cannot be verified, `astra_status` reports `MISSING`
 or `UNVERIFIED`. The blocked preview includes the Gemini pair and available
-comments without treating the local review as verified.
+comments without treating the local review as verified. If discussion
+retrieval fails, `discussions_available` and `ci_evidence_matches` are both
+false. Retry collection before using the feedback for a fix.
 
 Only the implementation session reads this untrusted feedback. A complete
 set can include a BLOCKED verdict and retained findings. If `blocked` is true,
@@ -550,8 +566,10 @@ Reconcile recurring findings on unverified discussions manually.
 At the same location, matching issue text or a matching remedy reuses the thread.
 Gemini can reuse a previous verified Astra root by posting a signed reply.
 The helper checks the original maintainer review and its bound comments first.
-If an earlier attestation fails verification, reconcile its affected inline
-locations before reuse. Independent findings elsewhere can still be posted.
+For a carried discussion, authenticate the original commit and line before
+matching its current location. A surviving finding marker or primary role
+heading can identify a damaged attestation. Reconcile affected locations
+before reuse. Independent findings elsewhere can still be posted.
 Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.
