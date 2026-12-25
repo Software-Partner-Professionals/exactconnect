@@ -59,13 +59,16 @@ flowchart TD
 - Skip drafts, closed PRs and unauthorized forks. Check readiness again at
   submission and publication. Do not send code or make paid calls for drafts.
 - Wait for five minutes of stability before reserving a new comparison. A
-  burst of pushes must yield only the latest pair of jobs. Reconciliation
-  of an already reserved comparison does not wait or use another round.
+  burst of pushes must yield only the latest pair of jobs. Fetch existing
+  jobs without waiting. If a reservation still has unsent work on retry,
+  wait five stable minutes before sending it. Reuse the same round.
 - Allow three automatic rounds per PR over its lifetime. Each covers two
   independent jobs. Require one explicit maintainer decision for each new
   comparison after that, including after a reopen or a change to the base.
 - Keep the same complete diff, requirements and revision pins for all three
-  reviewers. Do not share earlier verdicts with them. Require one distinct
+  reviewers. A caller that includes SDK rules must provide both `AGENTS.md`
+  and `docs/ENGINEERING.md` at the same SDK revision. Missing rules block
+  the comparison. Do not share earlier verdicts. Require one distinct
   COMMENT review per model on the current head. Fail closed on missing,
   unverifiable or inconsistent results. Stale answers cannot publish.
 - Run only pinned automation. Treat proposed code, PR text, filenames and
@@ -117,10 +120,11 @@ a prefix and the SHA-256 digest of the complete UTF-8 path.
 The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Each scheduled scan prioritizes
-eligible PRs with outstanding batches. A newer completed comparison on the
-same head retires earlier queue hints without touching spending records.
-The remaining slots rotate through
-up to 64 other PRs every six hours, ordered by PR number. If outstanding
+eligible PRs with outstanding batches. Queue hints include the acceptance
+text in their hash. Changing the text drops the old priority. Restoring it
+brings back any still-pending work without another paid submission.
+The remaining slots rotate through up to 64 other PRs every six hours,
+ordered by PR number. If outstanding
 PRs alone exceed the [256-job matrix limit](https://docs.github.com/en/actions/reference/limits),
 the selector warns and rotates through them. Dispatch urgent PRs individually.
 After three minutes the selector leaves any remaining history checks to the
@@ -128,8 +132,9 @@ individual jobs. A verified 3/3 comparison needs no further work.
 
 For each new comparison the runner waits five minutes before reserving
 a round. A superseded head or a switch to draft ends the wait without a
-model call. The runner compares issue events at both ends of the wait to
-catch a draft-to-ready cycle between polls. The per-PR concurrency group
+model call. The runner compares the latest relevant timeline event at both
+ends of the wait to catch draft cycles and force pushes back to the original
+head between polls. The per-PR concurrency group
 keeps the latest waiting job. The runner checks eligibility again after
 writing each submission claim. A failed check leaves the claim in place
 for manual reconciliation without sending a paid request.
@@ -140,9 +145,9 @@ Switching a PR to draft cannot cancel work already accepted by Vertex.
 A round covers both Gemini jobs and the local Astra review of the same
 packet. Each PR has three immutable automatic reservations. The bucket
 keeps only opaque identifiers and packet digests in the round ledger.
-Partial submissions count toward the ceiling. Retries reuse their reservation
-and skip the wait. Closing, reopening and changes to base or SDK never reset
-the count. After three reservations an admin or maintainer must dispatch
+Partial submissions count toward the ceiling. A retry never submits an
+existing job again. Previously unsent jobs share one fresh stability wait.
+Closing, reopening and changes to base or SDK never reset the count. After three reservations an admin or maintainer must dispatch
 **Gemini Batch reviews** on main with the PR number and the exact
 `approve_round` value from the blocked run. This authorizes only the named
 comparison. Rerunning another person's workflow cannot grant approval.
@@ -279,9 +284,16 @@ GH_TOKEN="$(gh auth token)" python3 -I "$review_script" astra-note \
 
 Pass the original answer directly. The parser rejects duplicate object
 keys and trailing JSON documents. Reformatting it first can hide conflicts.
+The helper reconstructs the prompt, schema, model and comparison key and
+requires the saved input to match in full.
 
-A maintainer verifies the findings and submits one COMMENT review on the
-given commit using the generated body unchanged. Attach distinct findings
+A maintainer verifies the findings. Immediately before publishing, run the
+same `astra-note` command again with the original input and answer. Stop if
+the command fails, the output changes or the earlier session cannot be
+verified. This rechecks the PR state, fork authorization and full comparison
+after triage. For example, switching to draft or pushing another head after
+the first note must prevent the second note. Submit one COMMENT on the
+given commit using the freshly generated body unchanged. Attach distinct findings
 to the affected lines or files and reference shared discussions. CI checks
 the author's permission, original unedited review, comparison key, model,
 verdict and pins. For PASS, CI also verifies the cited path against the
@@ -294,9 +306,29 @@ CI checks edit history against the original body. Inspect the original
 record and start a fresh head if its identity cannot be verified.
 Reconcile CI after posting.
 
+CI authenticates Gemini reviews and discussions before checking for two
+passes. For a complete pair of PASS or FAIL results it prints a
+`Verified Gemini feedback` digest in the trusted review job log. A Gemini
+FAIL still prevents the final Astra check in CI. The local helper checks
+the Astra attestation independently for triage.
+
+The maintainer must verify the workflow, pinned script and current PR
+comparison. Copy only the 64 hexadecimal characters following that label
+from the trusted job log into `ci_digest`. Never take it from a PR comment,
+a model or untrusted code. The digest covers the comparison, both Gemini
+review IDs, bodies and the bot discussion snapshot. It matches evidence
+from the trusted log but cannot authenticate a signature locally.
+
 ```bash
-GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect > "$work/feedback.json"
+GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect \
+  "$ci_digest" > "$work/feedback.json"
 ```
+
+Omitting the digest gives a blocked preview for triage. A stale digest,
+missing discussion or changed receipt cannot unlock the preview with the
+previous evidence. Require `ci_evidence_matches` and check the original
+reviews and discussions again before acting. A scheduled job runs on
+the default branch. It does not publish a required check on the PR head.
 
 Only the implementation session reads this untrusted feedback. A complete
 set can include a BLOCKED verdict and retained findings. If `blocked` is true,

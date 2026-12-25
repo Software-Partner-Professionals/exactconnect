@@ -113,6 +113,13 @@ class ReviewTests(unittest.TestCase):
         if route.endswith("/collaborators/reviewer/permission"):
             return self.role
         if route == "/graphql":
+            if "timelineItems" in body["query"]:
+                self.assertIn("HEAD_REF_FORCE_PUSHED_EVENT", body["query"])
+                self.assertEqual(body["variables"]["number"], self.pr["number"])
+                events = [e for e in self.fork_events if e["event"] in (
+                    "closed", "reopened", "ready_for_review", "convert_to_draft", "head_ref_force_pushed")]
+                nodes = [{"id": str(len(events))}] if events else []
+                return {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": nodes}}}}}
             self.assertEqual(body["variables"]["id"], "node-one")
             self.assertIn("lastEditedAt", body["query"])
             return self.lookup
@@ -245,6 +252,19 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(set(r.MODELS), {"gemini-4-neon", "gemini-4-hydrogen"})
         self.assertEqual(r.ASTRA, "gpt-6.3-astra")
 
+    def test_missing_timeline_cannot_reserve_or_submit(self):
+        self.use_batch()
+        original = self.github
+
+        def missing(path, body):
+            if path == "/graphql":
+                return {"errors": [{"message": "unavailable"}]}
+            return original(path, body)
+
+        with patch.object(self, "github", side_effect=missing), self.assertRaisesRegex(r.Blocked, "readiness history"):
+            r.run(7)
+        self.assertFalse(self.calls or self.objects or self.jobs)
+
     def test_return_to_ready_between_polls_restarts_wait(self):
         self.use_batch()
 
@@ -348,8 +368,102 @@ class ReviewTests(unittest.TestCase):
         claims = {k for k in self.objects if k.startswith("claims/")}
         self.states.update({"3": "JOB_STATE_SUCCEEDED", "4": "JOB_STATE_SUCCEEDED"})
         r.run(7)
-        self.assertFalse(r.outstanding())
+        self.assertNotIn(r.queue_id(self.pr), r.outstanding())
         self.assertEqual({k for k in self.objects if k.startswith("claims/")}, claims)
+        self.pr["title"] = "Title"
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        others = [pull(n) for n in range(8, 73)]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch.object(r.time, "time", return_value=0):
+            self.assertIs(r.scan_candidates([*others, self.pr])[0], self.pr)
+        self.assertEqual(len(self.jobs), 4)
+
+    def test_force_push_back_to_same_head_between_polls(self):
+        self.use_batch()
+
+        def move(_):
+            if self.sleep.call_count == 10:
+                for sha in ("e", "b"):
+                    self.pr["head"]["sha"] = sha * 40
+                    self.fork_events.append({"event": "head_ref_force_pushed"})
+
+        self.sleep.side_effect = move
+        with self.assertRaisesRegex(r.Blocked, "quiet period"):
+            r.run(7)
+        self.assertFalse(self.objects or self.calls or self.jobs)
+
+    def test_astra_note_requires_original_envelope_even_with_correct_key(self):
+        self.local_review.stop()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        original = r.local_input(7, "astra-input")
+        with self.assertRaisesRegex(r.Blocked, "original Astra input"):
+            r.local_input(7, "astra-note")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "original.json"
+            for field in ("prompt", "model", "schema"):
+                path.write_text(json.dumps({**original, field: "changed"}))
+                with (self.subTest(field=field), patch.object(r.sys, "stdin", io.StringIO(json.dumps(PASS))),
+                      self.assertRaisesRegex(r.Blocked, "input changed")):
+                    r.local_input(7, "astra-note", path)
+            malformed = copy.deepcopy(original)
+            malformed["schema"]["additionalProperties"] = 0
+            path.write_text(json.dumps(malformed))
+            with self.assertRaisesRegex(r.Blocked, "input changed"):
+                r.local_input(7, "astra-note", path)
+            path.write_text(json.dumps(original))
+            with patch.object(r.sys, "stdin", io.StringIO(json.dumps(PASS))):
+                r.local_input(7, "astra-note", path)
+            for change in ({"draft": True}, {"head": {**self.pr["head"], "sha": "d" * 40}}):
+                with patch.dict(self.pr, change), self.assertRaises(r.Blocked):
+                    r.local_input(7, "astra-note", path)
+
+    def test_collect_requires_matching_ci_snapshot_including_discussions(self):
+        self.astra_attestation()
+        self.answers["gemini-4-neon"] = FAIL
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        self.assertTrue(r.local_input(7, "collect")["blocked"])
+        self.assertTrue(r.local_input(7, "collect", ci_digest="0" * 64)["blocked"])
+        good = r.local_input(7, "collect", ci_digest=digest)
+        self.assertTrue(good["ci_evidence_matches"])
+        self.assertFalse(good["blocked"])
+        row = self.reviews[1]
+        marker, prose = row["body"].split("\n\n", 1)
+        damaged = marker.rsplit(" ", 2)[0] + " " + "0" * 64 + " -->\n\n" + prose
+        for changes in ({"id": 555}, {"body": row["body"] + " changed"}, {"body": damaged}):
+            with patch.dict(row, changes):
+                self.assertTrue(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        self.comments.clear()
+        self.assertTrue(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        self.log.truncate(0)
+        self.log.seek(0)
+        with self.assertRaisesRegex(r.Blocked, "discussion"):
+            r.run(7)
+        self.assertNotIn("Verified Gemini feedback:", self.log.getvalue())
+
+    def test_both_shared_rule_files_use_the_pinned_sdk(self):
+        os.environ["INCLUDE_SDK"] = "true"
+        self.local_review.stop()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        prompt = r.local_input(7, "astra-input")["prompt"]
+        for _, packet in self.calls:
+            self.assertTrue(prompt.endswith(packet))
+            rules = json.loads(packet)["rules"]
+            for name in ("AGENTS.md", "docs/ENGINEERING.md"):
+                self.assertIn(f"/repos/{r.SDK}/contents/{name}?ref=" + "c" * 40, rules)
+        original = self.github
+        for missing in ("AGENTS.md", "docs/ENGINEERING.md"):
+            def unavailable(path, body, name=missing):
+                if f"/repos/{r.SDK}/contents/{name}?" in path:
+                    return {}
+                return original(path, body)
+
+            with patch.object(self, "github", side_effect=unavailable), self.assertRaises(r.Blocked):
+                r.run(7)
+        self.assertEqual(len(self.calls), 2)
 
     def test_conversion_back_to_draft_stops_submission(self):
         self.use_batch()
@@ -372,9 +486,17 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.calls or self.jobs)
         self.assertTrue(any(name.endswith("/input.jsonl") for name in self.objects))
         self.pr["draft"] = False
+        self.fork_events.extend([{"event": "convert_to_draft"}, {"event": "ready_for_review"}])
+        self.sleep.reset_mock()
         with self.assertRaises(r.Blocked):
             r.run(7)
+        self.assertEqual(sum(call.args[0] for call in self.sleep.call_args_list), 300)
         self.assertEqual(len(self.jobs), 2)
+        self.assertEqual(sum(k.startswith("claims/rounds/") for k in self.objects), 1)
+        self.sleep.reset_mock()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.sleep.assert_not_called()
 
     def test_automatic_limit_persists_across_reopen_and_all_trigger_types(self):
         self.use_batch()
@@ -462,9 +584,11 @@ class ReviewTests(unittest.TestCase):
         key = r.local_input(7, "astra-input")["key"]
 
         def note(key, answer):
-            payload = json.dumps({"key": key, "answer": answer})
-            with patch.object(r.sys, "stdin", io.StringIO(payload)):
-                return r.local_input(7, "astra-note")
+            with tempfile.TemporaryDirectory() as work:
+                path = Path(work) / "input.json"
+                path.write_text(json.dumps(dict(r.local_input(7, "astra-input"), key=key)))
+                with patch.object(r.sys, "stdin", io.StringIO(json.dumps(answer))):
+                    return r.local_input(7, "astra-note", path)
 
         with self.assertRaisesRegex(r.Blocked, "another comparison"):
             note("0" * 64, PASS)
@@ -731,9 +855,11 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
             r.run(7)
         self.assertNotEqual(prepared["key"], r.local_input(7, "astra-input")["key"])
-        payload = json.dumps({"key": prepared["key"], "answer": PASS})
-        with patch.object(r.sys, "stdin", io.StringIO(payload)), self.assertRaisesRegex(r.Blocked, "another comparison"):
-            r.local_input(7, "astra-note")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "input.json"
+            path.write_text(json.dumps(prepared))
+            with self.assertRaisesRegex(r.Blocked, "another comparison"):
+                r.local_input(7, "astra-note", path)
 
     def test_local_handoff_rejects_broken_gemini_marker_and_manual_review(self):
         self.astra_attestation()

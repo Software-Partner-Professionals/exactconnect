@@ -12,10 +12,9 @@ import signal
 import sys
 import time
 import unicodedata
-from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import quote
 
 SDK = "Software-Partner-Professionals/exactconnect"
@@ -187,10 +186,28 @@ def pages(path):
 
 
 def readiness_event(pr):
-    # A complete draft/ready cycle may fall between two PR snapshots.
-    events = pages(f"issues/{pr['number']}/events")
-    return max((row["id"] for row in events
-                if row["event"] in ("ready_for_review", "convert_to_draft", "closed", "reopened")), default=0)
+    # A force push back to the original head or a complete draft cycle
+    # can occur between polls. Compare the latest relevant timeline node.
+    query = """query($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$number) {
+          timelineItems(last:1, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT,
+            CONVERT_TO_DRAFT_EVENT, CLOSED_EVENT, REOPENED_EVENT]) {
+            nodes { ... on Node { id } }
+          }
+        }
+      }
+    }"""
+    owner, repo = os.environ["GITHUB_REPOSITORY"].split("/")
+    variables = {"owner": owner, "repo": repo, "number": pr["number"]}
+    result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"], {"query": query, "variables": variables})
+    require(not result.get("errors"), "Could not verify the readiness history")
+    rows = result["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+    require(isinstance(rows, list) and len(rows) <= 1, "Invalid readiness history")
+    if not rows:
+        return ""
+    require(rows[0]["id"], "Missing readiness event ID")
+    return rows[0]["id"]
 
 
 def latest_label(pr):
@@ -236,7 +253,15 @@ def expire_scan(*_):
 
 def queue_id(pr):
     # Keep PR text, repository names and revisions out of the object names.
-    fields = [os.environ["GITHUB_REPOSITORY"], pr["number"], pr["head"]["sha"], pr["base"]["ref"]]
+    # Match the currently active acceptance text. A completed replacement
+    # must not erase the priority of pending work if its text is restored.
+    try:
+        criteria = acceptance(pr)
+    except Blocked:
+        # A malformed description must not interrupt selection of other PRs.
+        # The comparison builder will reject this PR before submission.
+        criteria = None
+    fields = [os.environ["GITHUB_REPOSITORY"], pr["number"], pr["head"]["sha"], pr["base"]["ref"], criteria]
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -250,7 +275,7 @@ def queue_mark(pr, key, state):
 
 def outstanding():
     bucket = os.environ["REVIEW_BATCH_BUCKET"]
-    started, finished, completed = {}, set(), {}
+    started, finished = set(), set()
     token = ""
     while True:
         result = storage(bucket, "reviews/queue/", listing=True, page_token=token)
@@ -258,18 +283,11 @@ def outstanding():
             match = re.fullmatch(r"reviews/queue/([a-f0-9]{64})/([a-f0-9]{64})/(pending|done)", item["name"])
             if match:
                 identity, key, state = match.groups()
-                created = datetime.fromisoformat(item["timeCreated"])
-                if state == "pending":
-                    started[identity, key] = created
-                else:
-                    finished.add((identity, key))
-                    completed[identity] = max(completed.get(identity, created), created)
+                target = started if state == "pending" else finished
+                target.add((identity, key))
         token = result.get("nextPageToken")
         if not token:
-            # A newer completed comparison supersedes a pending hint on the
-            # same PR head. Never modify the underlying job or spending claims.
-            return {identity for identity, key in started.keys() - finished
-                    if identity not in completed or started[identity, key] >= completed[identity]}
+            return {identity for identity, _ in started - finished}
 
 
 def scan_candidates(ready):
@@ -392,9 +410,9 @@ def source_rules(base, sdk):
     rules = [policy_text(github(f"contents/{name}?ref={base}"))
              for name in ("AGENTS.md", "docs/ENGINEERING.md")]
     if sdk:
-        doc = api("api.github.com", f"/repos/{SDK}/contents/docs/ENGINEERING.md?ref={sdk}",
-                  os.environ["GH_TOKEN"])
-        rules.append(policy_text(doc))
+        for name in ("AGENTS.md", "docs/ENGINEERING.md"):
+            doc = api("api.github.com", f"/repos/{SDK}/contents/{name}?ref={sdk}", os.environ["GH_TOKEN"])
+            rules.append(policy_text(doc))
     return "\n".join(rules)
 
 
@@ -685,8 +703,7 @@ def storage(bucket, name, data=None, *, optional=False, listing=False, page_toke
     path = f"/storage/v1/b/{bucket}/o"
     if listing:
         size = 1000 if name == "reviews/queue/" else 20
-        fields = "name,timeCreated" if name == "reviews/queue/" else "name,size"
-        path += f"?prefix={encoded}&fields=items({fields}),nextPageToken&maxResults={size}"
+        path += f"?prefix={encoded}&fields=items(name,size),nextPageToken&maxResults={size}"
         if page_token:
             path += "&pageToken=" + quote(page_token, safe="")
     elif data is None:
@@ -769,6 +786,15 @@ def reserve_round(pr, sdk, key, packet):
             return
         require(not manual, "Mismatched manual approval")
 
+    ready = wait_for_quiet(pr, sdk, key)
+    # ifGenerationMatch=0 also protects against concurrent dispatches.
+    storage(bucket, path, json.dumps(record).encode())
+    print("Reserved a maintainer-approved round." if manual else f"Reserved automatic round {index}/{AUTO_ROUNDS}.")
+    return ready
+
+
+def wait_for_quiet(pr, sdk, key):
+    number = pr["number"]
     # The per-PR concurrency group keeps the latest waiting job. Stop the
     # active timer early if its head is superseded. No provider work has begun.
     ready = readiness_event(pr)
@@ -781,9 +807,6 @@ def reserve_round(pr, sdk, key, packet):
                 "PR changed during the quiet period. No batch submitted.")
     check_current(pr, sdk, key)
     require(readiness_event(pr) == ready, "Readiness changed during the quiet period. No batch submitted.")
-    # ifGenerationMatch=0 also protects against concurrent dispatches.
-    storage(bucket, path, json.dumps(record).encode())
-    print("Reserved a maintainer-approved round." if manual else f"Reserved automatic round {index}/{AUTO_ROUNDS}.")
     return ready
 
 
@@ -1048,7 +1071,17 @@ def unedited_submission(review):
             and node["lastEditedAt"] is None)
 
 
-def previous(path, key, head, sessions=None):
+def feedback_digest(key, pair, comments):
+    """Match the maintainer's trusted CI log to the exact local snapshot."""
+    reviews = [(model, pair[model]["id"], pair[model]["commit_id"], pair[model]["body"]) for model in MODELS]
+    fields = ("id", "pull_request_review_id", "in_reply_to_id", "path", "line", "original_line", "side", "body")
+    notes = sorted(([row.get(k) for k in fields] for row in comments if by_bot(row)), key=lambda row: row[0])
+    data = ["feedback-v1", os.environ["GITHUB_REPOSITORY"], key, reviews, notes]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def previous(path, key, head, sessions=None, evidence=None):
+    verified = {}
     if sessions is None:
         sessions = set()
     found = {}
@@ -1111,8 +1144,11 @@ def previous(path, key, head, sessions=None):
                     own = list(pages(f"{path}/reviews/{review['id']}/comments"))
                     require(not own, "Discussion lookup incomplete")
             found[model] = verified_verdict(path, review, key, model, comments or {})
+            verified[model] = review
         except (Blocked, *REQUEST_ERRORS):
             found[model] = "UNVERIFIED"
+    if evidence is not None and comments is not None and verified.keys() == MODELS.keys():
+        evidence["digest"] = feedback_digest(key, verified, comments.values())
     return found
 
 
@@ -1395,7 +1431,7 @@ def astra_review(pr, sdk, key, files):
     return verified[0] if verified else ("MISSING", None)
 
 
-def local_input(number, action, input_path=None):
+def local_input(number, action, input_path=None, ci_digest=None):
     """Return review data to a trusted local maintainer, never to Actions logs."""
     require(not os.environ.get("GITHUB_ACTIONS"), "Run local commands outside CI")
     path = f"pulls/{int(number)}"
@@ -1424,16 +1460,17 @@ def local_input(number, action, input_path=None):
     verdict, astra = astra_review(pr, sdk, key, files)
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
+        expected = {"key": key, "model": ASTRA, "schema": SCHEMA,
+                    "prompt": BRIEF.format(role=ASTRA_ROLE) + "\n\n" + packet}
         if action == "astra-input":
-            result = {"key": key, "model": ASTRA, "schema": SCHEMA,
-                      "prompt": BRIEF.format(role=ASTRA_ROLE) + "\n\n" + packet}
+            result = expected
         else:
-            # Parse the original response before any tool can fold duplicate
-            # fields or discard a trailing JSON document.
-            raw = json.load(sys.stdin, object_pairs_hook=unique_keys)
-            local = json.loads(input_path.read_bytes(), object_pairs_hook=unique_keys) if input_path else raw
-            require(local["key"] == key, "Astra reviewed another comparison")
-            answer = raw if input_path else local["answer"]
+            require(input_path is not None, "Provide the original Astra input file")
+            local = json.loads(input_path.read_bytes(), object_pairs_hook=unique_keys)
+            # JSON booleans and numbers must not compare equal in the schema.
+            require(json.dumps(local, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                    "Astra reviewed another comparison or the input changed")
+            answer = json.load(sys.stdin, object_pairs_hook=unique_keys)
             verify(answer, lines, files)
             body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files))
             result = {"commit_id": pr["head"]["sha"], "body": body, "findings": answer["findings"]}
@@ -1442,14 +1479,19 @@ def local_input(number, action, input_path=None):
         require(all("<!-- manual-anchor -->" not in row["body"].splitlines() for row in pair.values()),
                 "Resolve blocked reviews before preparing a fix")
         verdicts[ASTRA] = verdict
+        comments = list(pages(path + "/comments"))
+        # Only the trusted workflow can authenticate receipts. The maintainer
+        # must take this digest from its log, never from PR content.
+        matches = ci_digest is not None and feedback_digest(key, pair, comments) == ci_digest
         result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
-                  "blocked": "BLOCKED" in verdicts.values(),
+                  "ci_evidence_matches": matches,
+                  "blocked": not matches or "BLOCKED" in verdicts.values(),
                   "reviews": {model: {"id": row["id"], "body": row["body"], "verdict": verdicts[model]}
                               for model, row in {**pair, ASTRA: astra}.items()},
                   "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",
                                                        "path", "line", "side", "body")}
-                               for row in pages(path + "/comments")]}
+                               for row in comments]}
     check_current(pr, sdk, key)
     return result
 
@@ -1466,7 +1508,8 @@ def run(number):
     packet, lines, files = comparison(pr, sdk)
     key = round_key(pr, sdk, packet)
     sessions = set()
-    done = previous(path, key, pr["head"]["sha"], sessions)
+    evidence = {}
+    done = previous(path, key, pr["head"]["sha"], sessions, evidence)
     pending = [m for m in MODELS if m not in done]
     if pending:
         ready = reserve_round(pr, sdk, key, packet)
@@ -1476,9 +1519,16 @@ def run(number):
         check_current(pr, sdk, key)
         queue_mark(pr, key, "pending")
 
+        # A reservation is not a submission. Only previously unsent jobs
+        # reach this callback. Share one new wait across both retry workers.
+        wait_lock = Lock()
+
         def before_submit():
-            if ready is not None:
-                require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
+            nonlocal ready
+            with wait_lock:
+                if ready is None:
+                    ready = wait_for_quiet(pr, sdk, key)
+            require(readiness_event(pr) == ready, "Readiness changed since the quiet period.")
             check_current(pr, sdk, key)
 
         for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
@@ -1505,7 +1555,7 @@ def run(number):
                 failed = True
                 print(f"{model} publication unverified: {type(error).__name__}")
                 known = None
-        done = previous(path, key, pr["head"]["sha"])
+        done = previous(path, key, pr["head"]["sha"], None, evidence)
         require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     check_current(pr, sdk, key)
     for model in MODELS:
@@ -1513,6 +1563,8 @@ def run(number):
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     if done.keys() == MODELS.keys():
         queue_mark(pr, key, "done")
+    if evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
+        print("Verified Gemini feedback:", evidence["digest"])
     require(done == dict.fromkeys(MODELS, "PASS"),
             "Both Gemini reviews must pass. Check the PR and batch status.")
     verdict, _ = astra_review(pr, sdk, key, files)
@@ -1530,7 +1582,9 @@ def main():
         run(os.environ["PR_NUMBER"])
     elif len(sys.argv) == 3 and sys.argv[1] == "astra-note":
         print(json.dumps(local_input(os.environ["PR_NUMBER"], "astra-note", Path(sys.argv[2]))))
-    elif sys.argv[1:] in (["astra-input"], ["astra-note"], ["collect"]):
+    elif len(sys.argv) == 3 and sys.argv[1] == "collect":
+        print(json.dumps(local_input(os.environ["PR_NUMBER"], "collect", ci_digest=sys.argv[2])))
+    elif sys.argv[1:] in (["astra-input"], ["collect"]):
         print(json.dumps(local_input(os.environ["PR_NUMBER"], sys.argv[1])))
     else:
         raise Blocked("Expected select, review, astra-input, astra-note or collect")
