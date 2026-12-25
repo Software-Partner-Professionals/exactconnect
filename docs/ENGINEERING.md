@@ -88,6 +88,8 @@ Keep verification logic portable and callable outside GitHub Actions where pract
 
 Maintain reproducible bootstrap, build, lint, test and verification workflows.
 
+The [Gemini Batch workflow](specs/automatic-pr-reviews.md) covers Neon and Hydrogen. Its result leaves the remaining independent reviews, tests, thread resolution and human merge decision in force.
+
 ## Specification policy
 
 Classify each task before implementation according to its complexity, risk and impact:
