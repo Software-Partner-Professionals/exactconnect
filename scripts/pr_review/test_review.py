@@ -689,8 +689,10 @@ class ReviewTests(unittest.TestCase):
         self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
         with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
             r.run(7)
-        with self.assertRaisesRegex(r.Blocked, "Wait for a complete"):
-            r.local_input(7, "collect")
+        preview = r.local_input(7, "collect")
+        self.assertTrue(preview["blocked"])
+        self.assertEqual(preview["astra_status"], "MISSING")
+        self.assertNotIn(r.ASTRA, preview["reviews"])
         prepared = r.local_input(7, "astra-input")
         self.assertEqual(prepared["model"], "gpt-6.3-astra")
         self.assertTrue(prepared["prompt"].endswith(self.calls[0][1]))
@@ -707,6 +709,14 @@ class ReviewTests(unittest.TestCase):
         with patch.dict(os.environ, GITHUB_ACTIONS="true"), self.assertRaises(r.Blocked):
             r.local_input(7, "collect")
 
+    def assert_unverified_astra(self, digest=None):
+        preview = r.local_input(7, "collect", ci_digest=digest)
+        self.assertEqual(preview["astra_status"], "UNVERIFIED")
+        self.assertTrue(preview["blocked"])
+        self.assertEqual(set(preview["reviews"]), set(r.MODELS))
+        with self.assertRaises(r.Blocked):
+            r.local_input(7, "astra-input")
+
     def test_astra_findings_must_survive_publication_and_collection(self):
         self.local_review.stop()
         with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
@@ -719,16 +729,15 @@ class ReviewTests(unittest.TestCase):
                 result = r.local_input(7, "astra-note", input_path)
         row = self.astra_attestation()
         row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
-        with self.assertRaisesRegex(r.Blocked, "Astra discussion"):
-            r.local_input(7, "collect", ci_digest=digest)
+        self.assert_unverified_astra(digest)
         comment = dict(result["comments"][0], id=901, user=row["user"], commit_id=row["commit_id"],
                        pull_request_review_id=row["id"])
         self.comments.append(comment)
         self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
         for change in ({"body": "edited"}, {"line": 3}, {"pull_request_review_id": 88},
                        {"commit_id": "f" * 40}, {"user": {"id": 123}}):
-            with patch.dict(comment, change), self.assertRaisesRegex(r.Blocked, "Astra discussion"):
-                r.local_input(7, "collect", ci_digest=digest)
+            with patch.dict(comment, change):
+                self.assert_unverified_astra(digest)
 
     def test_shared_astra_finding_requires_the_original_thread(self):
         self.local_review.stop()
@@ -759,11 +768,11 @@ class ReviewTests(unittest.TestCase):
         row = self.astra_attestation()
         row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
         self.assertEqual(r.local_input(7, "collect")["reviews"][r.ASTRA]["verdict"], "FAIL")
-        with patch.dict(row, body=row["body"].replace("#discussion_r", "#discussion_r9")), self.assertRaises(r.Blocked):
-            r.local_input(7, "collect")
+        with patch.dict(row, body=row["body"].replace("#discussion_r", "#discussion_r9")):
+            self.assert_unverified_astra()
         for change in ({"body": "edited"}, {"id": 900}, {"in_reply_to_id": 333}):
-            with patch.dict(root, change), self.assertRaisesRegex(r.Blocked, "Astra discussion"):
-                r.local_input(7, "collect")
+            with patch.dict(root, change):
+                self.assert_unverified_astra()
 
     def test_unedited_specialist_is_distinct_from_primary_astra(self):
         primary = self.astra_attestation()
@@ -963,8 +972,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(r.select({}), [7])
                 with self.assertRaises(r.Blocked):
                     r.run(7)
-                with self.assertRaises(r.Blocked):
-                    r.local_input(7, "collect")
+                self.assert_unverified_astra()
         self.assertEqual(len(self.calls), 2)
         r.run(7)
 
@@ -1037,6 +1045,118 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(r.Blocked, "quiet period"):
             r.run(7)
         self.assertFalse(self.calls or self.objects or self.jobs)
+
+    def test_batch_rechecks_fork_grant_after_final_permission_lookup(self):
+        self.use_batch()
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        grant = {"event": "labeled", "label": self.pr["labels"][0], "actor": {"login": "reviewer", "id": 11}}
+        self.fork_events = [grant]
+        self.role = {"role_name": "admin", "user": {"id": 11}}
+        read = r.readiness_event
+
+        def replace_during_lookup(pr):
+            if not any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects):
+                return read(pr)
+            permission = r.maintainer_label
+
+            def replace(current):
+                approved = permission(current)
+                self.fork_events.extend([dict(grant, event="unlabeled"), grant])
+                return approved
+
+            with patch.object(r, "maintainer_label", replace):
+                return read(pr)
+
+        # One worker makes the timing of the change deterministic.
+        with (patch.object(r, "readiness_event", replace_during_lookup),
+              patch.object(r, "MODELS", {"gemini-4-neon": r.MODELS["gemini-4-neon"]}),
+              self.assertRaises(r.Blocked)):
+            r.run(7)
+        self.assertGreater(len(self.fork_events), 1)
+        self.assertFalse(self.calls or self.jobs)
+
+    def test_untrusted_discussion_marker_does_not_reserve_a_location(self):
+        self.astra_attestation("FAIL")
+        self.role["role_name"] = "read"
+        self.assertEqual(r.threads("pulls/7"), {})
+
+    def test_changed_historical_astra_roots_affect_only_their_location(self):
+        row = self.astra_attestation("FAIL")
+        inline = self.comments[0]
+        shared = dict(inline, id=1000, pull_request_review_id=80, line=3)
+        self.comments.append(shared)
+        note = "[Shared finding](#discussion_r1000) **[P1] Blocking** Investigate d."
+        stamp = r.astra_discussions([inline], [1000], self.comments, [note])
+        row["body"] = self.lookup["data"]["node"]["body"] = row["body"].split("<!-- astra-threads:")[0] + stamp
+        self.pr["head"]["sha"] = "e" * 40
+        self.assertTrue(r.threads("pulls/7")[r.finding_keys(FINDING)[0]])
+        with patch.dict(shared, line=4):
+            self.assertIn(("doc.md", "RIGHT", 2), r.threads("pulls/7"))
+        self.comments.remove(shared)
+        self.answers["gemini-4-neon"] = dict(FAIL, findings=[dict(FINDING, line=3)])
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        self.assertEqual(self.comments[-1]["line"], 3)
+        self.assertNotIn("in_reply_to_id", self.comments[-1])
+
+    def test_missing_astra_with_unavailable_anchor_retains_blocked_feedback(self):
+        self.local_review.stop()
+        self.snapshot = []
+        self.answers["gemini-4-neon"] = FAIL
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "input.json"
+            source.write_text(json.dumps(r.local_input(7, "astra-input")))
+            with (patch.object(r.sys, "stdin", io.StringIO(json.dumps(FAIL))),
+                  self.assertRaisesRegex(r.Blocked, "comment anchor")):
+                r.local_input(7, "astra-note", source)
+        preview = r.local_input(7, "collect")
+        self.assertTrue(preview["blocked"])
+        self.assertEqual(preview["astra_status"], "MISSING")
+        self.assertEqual(preview["manual_anchors"], ["gemini-4-neon"])
+        self.assertEqual(set(preview["reviews"]), set(r.MODELS))
+        self.assertIn(FINDING["issue"], preview["reviews"]["gemini-4-neon"]["body"])
+
+    def test_removed_gemini_comment_during_astra_check_cannot_pass(self):
+        self.answers["gemini-4-neon"] = dict(PASS, findings=[dict(FINDING, impact="Suggestion")])
+
+        def remove(*args):
+            self.comments.clear()
+            return "PASS", {"id": 99}
+
+        with patch.object(r, "astra_review", remove), self.assertRaisesRegex(r.Blocked, "Gemini"):
+            r.run(7)
+        self.assertNotIn("Three passing reviews", self.log.getvalue())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_large_shared_astra_findings_keep_severity_links_and_identity(self):
+        self.local_review.stop()
+        with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
+            r.run(7)
+        findings = [dict(FINDING, issue=str(i) + "問題" * 795, fix=str(i) + "解決" * 795) for i in range(20)]
+        self.comments.extend(dict(r.astra_comment(f), id=i, pull_request_review_id=91,
+                                  user={"login": "owner"}) for i, f in enumerate(findings, 1))
+        with tempfile.TemporaryDirectory() as work:
+            source, mapping = Path(work) / "input.json", Path(work) / "shared.json"
+            source.write_text(json.dumps(r.local_input(7, "astra-input")))
+            mapping.write_text(json.dumps({str(i): i for i in range(1, 21)}))
+
+            def render():
+                with patch.object(r.sys, "stdin", io.StringIO(json.dumps(dict(FAIL, findings=findings)))):
+                    return r.local_input(7, "astra-note", source, shared_path=mapping)
+
+            result = render()
+            self.assertLessEqual(len(result["body"].encode()), 65_536)
+            self.assertEqual(result["body"].count("**[P1] Blocking**"), 20)
+            for i in range(1, 21):
+                self.assertIn(f"#discussion_r{i})", result["body"])
+            findings[-1]["fix"] += "!"
+            self.assertNotEqual(render()["body"], result["body"])
+        row = self.astra_attestation()
+        row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
+        self.assertEqual(r.local_input(7, "collect")["reviews"][r.ASTRA]["verdict"], "FAIL")
 
     def test_later_gemini_finding_reuses_verified_astra_thread(self):
         self.astra_attestation("FAIL")
@@ -1583,8 +1703,8 @@ class ReviewTests(unittest.TestCase):
                        "commit_id": row["commit_id"], "pull_request_review_id": row["id"], "subject_type": "file"}
             self.comments.append(comment)
             self.assertEqual(r.local_input(7, "collect")["reviews"][r.ASTRA]["verdict"], "FAIL")
-            with patch.dict(comment, pull_request_review_id=98), self.assertRaises(r.Blocked):
-                r.local_input(7, "collect")
+            with patch.dict(comment, pull_request_review_id=98):
+                self.assert_unverified_astra()
 
     def test_file_finding_requires_manual_follow_up(self):
         self.pr.update(additions=0, deletions=0)

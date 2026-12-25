@@ -25,6 +25,13 @@ hosted loop and explicitly records activation for this repository on the
 rollout PR, require four passing reviews, including GPT-6.2 Astra. Treat a
 missing or ambiguous activation record as an unverified rollout.
 
+During rollout, a maintainer checks the current PR head, target tip, SDK
+revision when applicable, acceptance text and original review submissions
+immediately before merge. Keep this manual check until GitHub enforces
+the review outcome on the PR head. A successful scheduled job or a
+resolved thread alone cannot establish that the comparison passed.
+Stop on missing, stale, negative or unverifiable evidence.
+
 1. Check the protected environment, hosted identity, script pins and the
    actual base, head and SDK revision. Verify both signed Gemini reviews,
    their discussions and the original local Astra COMMENT. Check a successful
@@ -352,7 +359,11 @@ IDs on the PR. For example, `{"2": 12345}` reuses comment 12345 for the second
 finding. Use a distinct root at the same path, side and line for each
 mapping. File findings require a file root. Check the issue and remedy
 yourself. The note links to each existing thread and displays Astra’s own
-priority, impact, issue and remedy, including escalations. The note records the root IDs and a digest of those roots
+priority, impact, issue and remedy, including escalations. If the review
+would exceed 65,536 bytes, it keeps the links, priorities and impacts and
+shows a SHA-256 digest of each full shared note. Check those details against
+the original local answer before publishing. The note records the root IDs
+and a digest of those roots
 and the generated comments. CI and `collect` recheck that evidence. Missing,
 moved or edited discussions require reconciliation. A specialist using the
 same model posts a separate review with a distinct role. Reserve the primary
@@ -372,7 +383,9 @@ CI authenticates Gemini reviews and discussions before checking for two
 passes. For a complete pair of PASS or FAIL results it prints a
 `Verified Gemini feedback` digest in the trusted review job log. A Gemini
 FAIL still prevents the final Astra check in CI. The local helper checks
-the Astra attestation independently for triage.
+the Astra attestation independently for triage. Before reporting three
+passes, CI checks both Gemini reviews and their discussions again against
+the same evidence.
 
 The maintainer must verify the workflow, pinned script and current PR
 comparison. Copy only the 64 hexadecimal characters following that label
@@ -393,7 +406,10 @@ reviews and discussions again before acting. A scheduled job runs on
 the default branch. It does not publish a required check on the PR head.
 If a Gemini location needs manual reconciliation, `collect` retains all
 available reviews and comments for triage. The `manual_anchors` list names
-the affected models and `blocked` remains true.
+the affected models and `blocked` remains true. If the independent local
+review is missing or cannot be verified, `astra_status` reports `MISSING`
+or `UNVERIFIED`. The blocked preview includes the Gemini pair and available
+comments without treating the local review as verified.
 
 Only the implementation session reads this untrusted feedback. A complete
 set can include a BLOCKED verdict and retained findings. If `blocked` is true,
@@ -534,6 +550,8 @@ Reconcile recurring findings on unverified discussions manually.
 At the same location, matching issue text or a matching remedy reuses the thread.
 Gemini can reuse a previous verified Astra root by posting a signed reply.
 The helper checks the original maintainer review and its bound comments first.
+If an earlier attestation fails verification, reconcile its affected inline
+locations before reuse. Independent findings elsewhere can still be posted.
 Matching preserves case and normalizes whitespace. Each shared reply has its
 own signature so a retry can find it even if the review failed to post.
 The script checks the original signature before reusing a moved discussion.

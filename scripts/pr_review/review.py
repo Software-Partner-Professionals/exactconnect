@@ -216,7 +216,15 @@ def readiness_event(pr):
     label = None
     if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
         label = maintainer_label(pr)
-        require(label is not None, "Fork authorization changed during the quiet period.")
+        # Permission lookup may outlive this particular grant. Re-read the
+        # application event and eligibility before returning the quiet-period key.
+        event = latest_label(pr)
+        current = github(f"pulls/{pr['number']}")
+        require(label is not None and event and event["id"] == label
+                and eligible(current, candidate=True)
+                and current["head"]["repo"]["id"] == pr["head"]["repo"]["id"]
+                and revisions(live_base(current)) == revisions(pr) and acceptance(current) == acceptance(pr),
+                "Fork authorization changed during the quiet period.")
     return (rows, pull["lastEditedAt"], edits, label)
 
 
@@ -1196,29 +1204,33 @@ def signed_reply(path, root, note):
 def attested_roots(path, comments):
     """Authenticate previous local roots before matching their current locations."""
     candidates = {c.get("pull_request_review_id") for c in comments.values()
-                  if not by_bot(c) and not c.get("in_reply_to_id") and c.get("line")
-                  and "<!-- finding:" in c.get("body", "")}
+                  if not by_bot(c) and not c.get("in_reply_to_id") and c.get("line")}
+    trusted, damaged = set(), set()
     if not candidates:
-        return set()
-    trusted = set()
+        return trusted, damaged
     for review in pages(path + "/reviews"):
         user = review.get("user") or {}
-        if (review["id"] not in candidates or user.get("type") != "User"
-                or review["state"] != "COMMENTED" or not (review["body"] or "").startswith("<!-- astra-review:v1 ")):
+        rid = review["id"]
+        if (rid not in candidates or user.get("type") != "User"
+                or not (review["body"] or "").startswith("<!-- astra-review:v1 ")):
             continue
-        access = github(f"collaborators/{quote(user['login'], safe='')}/permission")
-        if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
-            continue
-        require(unedited_submission(review), "Reconcile edited local discussions before posting")
-        original = [dict(c, line=c.get("original_line", c.get("line")))
-                    if c.get("pull_request_review_id") == review["id"] else c for c in comments.values()]
-        stamp = astra_stamp(review["body"].replace("\r\n", "\n"))
         try:
+            access = github(f"collaborators/{quote(user['login'], safe='')}/permission")
+            if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
+                continue
+            require(review["state"] == "COMMENTED" and unedited_submission(review),
+                    "Unverified local discussion")
+            original = [dict(c, line=c.get("original_line", c.get("line")))
+                        if c.get("pull_request_review_id") == rid else c for c in comments.values()]
+            stamp = astra_stamp(review["body"].replace("\r\n", "\n"))
             check_astra_discussions(review, stamp, original)
-        except (Blocked, *REQUEST_ERRORS) as exc:
-            raise Blocked("Reconcile changed local discussions before posting") from exc
-        trusted.add(review["id"])
-    return trusted
+        except (Blocked, *REQUEST_ERRORS):
+            # A single digest covers all roots on this attestation. Reserve
+            # their locations but allow independent findings elsewhere.
+            damaged.add(rid)
+        else:
+            trusted.add(rid)
+    return trusted, damaged
 
 
 def threads(path):
@@ -1239,12 +1251,14 @@ def threads(path):
                 trusted.add(review["id"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
-    local = attested_roots(path, comments)
+    local, damaged = attested_roots(path, comments)
     known = {}
     for row in comments.values():
         if row.get("in_reply_to_id") or not row.get("line"):
             continue
         if not by_bot(row) and row.get("pull_request_review_id") not in local:
+            if row.get("pull_request_review_id") in damaged:
+                known[row["path"], row["side"], row["line"]] = None
             continue
         note, _, slot = row["body"].partition("\n\n<!-- slot:")
         marker = re.search(r"<!-- finding:([a-f0-9]{64}):([a-f0-9]{64}) -->$", note)
@@ -1581,7 +1595,13 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                 verdicts[model] = status.split()[0]
     require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
     comments = list(pages(path + "/comments")) if action == "collect" else None
-    verdict, astra = astra_review(pr, sdk, key, files, comments)
+    try:
+        verdict, astra = astra_review(pr, sdk, key, files, comments)
+    except (Blocked, *REQUEST_ERRORS):
+        if action != "collect":
+            raise
+        # Only the triage preview can omit the unverified attestation.
+        verdict, astra = "UNVERIFIED", None
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
         expected = {"key": key, "model": ASTRA, "schema": SCHEMA,
@@ -1629,6 +1649,16 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                     inline.append(comment)
             stamp = astra_discussions(inline, shared, roots, notes)
             body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files), stamp)
+            if len(body.encode()) > 65_536 and notes:
+                # Bind the full rendered text even when the linked discussion
+                # must supply the details. Preserve each independent escalation.
+                compact = []
+                for note in notes:
+                    label, _, _ = note.partition("** ")
+                    digest = hashlib.sha256(note.encode()).hexdigest()
+                    compact.append(f"{label}** See linked discussion. Full note SHA-256 `{digest}`")
+                stamp = astra_discussions(inline, shared, roots, compact)
+                body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files), stamp)
             require(len(body.encode()) <= 65_536, "Astra review too large. Reconcile manually.")
             result = {"commit_id": pr["head"]["sha"], "body": body, "findings": findings, "shared": refs}
             if any(note.get("subject_type") == "file" for note in inline):
@@ -1641,7 +1671,9 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
             else:
                 result["comments"] = inline
     else:
-        require(astra, "Wait for a complete independent Astra review")
+        available = dict(pair)
+        if astra:
+            available[ASTRA] = astra
         manual = [model for model, row in pair.items() if "<!-- manual-anchor -->" in row["body"].splitlines()]
         verdicts[ASTRA] = verdict
         # Only the trusted workflow can authenticate receipts. The maintainer
@@ -1651,9 +1683,10 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
                   "ci_evidence_matches": matches,
                   "manual_anchors": manual,
-                  "blocked": bool(manual) or not matches or "BLOCKED" in verdicts.values(),
+                  "astra_status": verdict,
+                  "blocked": not astra or bool(manual) or not matches or "BLOCKED" in verdicts.values(),
                   "reviews": {model: {"id": row["id"], "body": row["body"], "verdict": verdicts[model]}
-                              for model, row in {**pair, ASTRA: astra}.items()},
+                              for model, row in available.items()},
                   "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",
                                                        "path", "line", "side", "body")}
                                for row in comments]}
@@ -1734,6 +1767,11 @@ def run(number):
             "Both Gemini reviews must pass. Check the PR and batch status.")
     verdict, _ = astra_review(pr, sdk, key, files)
     require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
+    # The local review lookup can span several pages. Reauthenticate the
+    # pair and discussions against the snapshot reported to the maintainer.
+    refreshed = {}
+    require(previous(path, key, pr["head"]["sha"], evidence=refreshed) == done and refreshed == evidence,
+            "Gemini feedback changed during Astra verification. Reconcile the reviews.")
     check_current(pr, sdk, key)
     print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")
 
