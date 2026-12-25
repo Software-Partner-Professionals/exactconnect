@@ -81,7 +81,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - Version-controlled quality rules, check configuration and risk-based review routing.
 - Reusable verification scripts for code, contracts and documentation.
 - Specialized reviewer instructions and portable Agent Skills.
-- Individual model reviews and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned JSON schemas and bind them to the tested revision.
+- [Individual model reviews](specs/automatic-pr-reviews.md) and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
 Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
