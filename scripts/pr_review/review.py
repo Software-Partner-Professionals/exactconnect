@@ -262,12 +262,14 @@ def select(event):
                 break
             try:
                 pr = live_base(pr)
-                reviews = previous(f"pulls/{pr['number']}", round_key(pr, sdk), pr["head"]["sha"])
+                packet, _, files = comparison(pr, sdk)
+                key = round_key(pr, sdk, packet)
+                reviews = previous(f"pulls/{pr['number']}", key, pr["head"]["sha"])
+                if (reviews == dict.fromkeys(MODELS, "PASS")
+                        and astra_review(pr, sdk, key, files)[0] == "PASS"):
+                    pending.discard(pr["number"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
-            if (reviews == dict.fromkeys(MODELS, "PASS")
-                    and astra_review(pr, sdk, round_key(pr, sdk))[0] == "PASS"):
-                pending.discard(pr["number"])
     except (ScanExpired, Blocked, *REQUEST_ERRORS):
         print("Bulk history scan incomplete. Remaining PRs will check their own reviews.")
     finally:
@@ -291,12 +293,13 @@ def acceptance(pr):
     return acceptance_text(pr["title"]), acceptance_text(pr["body"] or "")
 
 
-def round_key(pr, sdk):
-    # Files and rules are immutable at these commits. PR acceptance text can change.
-    inputs = [pr["number"], pr["base"]["ref"], revisions(pr), sdk,
-              *acceptance(pr), [(model, BRIEF.format(role=role)) for model, role in MODELS.items()],
-              SCHEMA]
-    inputs.extend(["vertex-batch-v1", ASTRA, BRIEF.format(role=ASTRA_ROLE)])
+def round_key(pr, sdk, packet):
+    # The same revisions can produce different diff renderings. Bind all
+    # reviewers to the exact packet, prompts, output schema and model settings.
+    inputs = ["vertex-batch-v2", pr["number"], pr["base"]["ref"], revisions(pr), sdk,
+              hashlib.sha256(packet.encode()).hexdigest(),
+              [(model, vertex_request(model, "")) for model in MODELS],
+              ASTRA, BRIEF.format(role=ASTRA_ROLE)]
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
@@ -353,7 +356,7 @@ def metadata_only(file, metadata):
     return False
 
 
-def changed_lines(file, metadata=""):
+def changed_lines(file, metadata="", *, context=None):
     """Map new/deleted lines to GitHub's RIGHT/LEFT coordinates. Reject partial patches."""
     lines = {}
     patch = file.get("patch")
@@ -377,9 +380,14 @@ def changed_lines(file, metadata=""):
             lines[file["filename"], "LEFT", left] = row[1:]
             left += 1
         elif row.startswith(" "):
+            if context is not None:
+                context[left, right] = row[1:]
             left += 1
             right += 1
-        elif row != r"\ No newline at end of file":
+        elif row == r"\ No newline at end of file":
+            if context is not None:
+                context[left, right, "eof"] = row
+        else:
             raise Blocked("Invalid diff hunk")
     require(end == (left, right), "Incomplete diff hunk")
     for side, field in (("RIGHT", "additions"), ("LEFT", "deletions")):
@@ -454,6 +462,24 @@ def screen_hunks(patch):
             check_review_history(text)
 
 
+def verified_patch(file, metadata, patch):
+    """GitHub can join adjacent hunks in the JSON patch but split them in the raw diff."""
+    supplied = file.get("patch") or ""
+    if supplied == patch:
+        return changed_lines(file, metadata)
+    require(supplied and patch, "Missing GitHub patch. Review manually.")
+    context, raw_context = {}, {}
+    expected = changed_lines(file, context=context)
+    actual = changed_lines(dict(file, patch=patch), context=raw_context)
+    require(expected == actual, "Mismatched GitHub patch")
+    require(all(context[k] == raw_context[k] for k in context.keys() & raw_context.keys())
+            and {k for k in context if len(k) == 3} == {k for k in raw_context if len(k) == 3},
+            "Mismatched GitHub context")
+    # Screen both renderings, including any extra context between nearby changes.
+    screen_hunks(supplied)
+    return actual
+
+
 def comparison(pr, sdk):
     title, description = acceptance(pr)
     require(visible_text(description), "Add public acceptance criteria to the PR description")
@@ -476,8 +502,7 @@ def comparison(pr, sdk):
         require(header == f"a/{old} b/{name}", "Unsupported or mismatched diff path")
         hunk = re.search(r"(?m)^@@ ", rest)
         patch = rest[hunk.start():].removesuffix("\n") if hunk else ""
-        require(patch == (file.get("patch") or ""), "Mismatched GitHub patch")
-        lines.update(changed_lines(file, rest))
+        lines.update(verified_patch(file, rest, patch))
         screen_hunks(patch)
     require(len(lines) == sum(f["additions"] + f["deletions"] for f in files), "Incomplete PR diff")
     fields = {
@@ -699,10 +724,21 @@ def batch_review(model, packet, key, before_submit):
     }
     receipt = storage(bucket, marker, optional=True)
     if receipt is None:
+        claim = f"claims/{identifier}"
+        require(storage(bucket, claim, optional=True) is None,
+                "Submission already reserved. Reconcile the private job before retrying.")
+        # An interrupted upload cannot have created a paid job. Reuse an
+        # identical input after a lost acknowledgment or a switch to draft.
+        existing = storage(bucket, source, optional=True)
+        if existing is None:
+            before_submit()
+            storage(bucket, source, payload)
+        else:
+            require(existing == {"request": request}, "Stored batch input differs")
         before_submit()
-        storage(bucket, f"claims/{identifier}", b"{}")
-        storage(bucket, source, payload)
-        before_submit()
+        # Create-only write immediately before the paid request. An ambiguous
+        # POST must never trigger a second submission.
+        storage(bucket, claim, b"{}")
         job = api(host, f"/v1/{base}", token, config, headers)
         storage(bucket, marker, json.dumps({"name": job["name"]}).encode())
     else:
@@ -762,6 +798,12 @@ def validate(value, schema=SCHEMA):
         require("enum" not in schema or value in schema["enum"], "Invalid category")
 
 
+def check_fact(fact):
+    visible = visible_text(fact)
+    require(visible, "No visible review text")
+    require(visible.upper() not in ("PASS", "FAIL", "BLOCKED"), "A verdict is not a supporting fact")
+
+
 def supporting_text(answer, files):
     evidence = answer["evidence"]
     # Maintainers verify the underlying claim. Every model needs a reason,
@@ -769,8 +811,7 @@ def supporting_text(answer, files):
     path = max((name for name in files if evidence.startswith(name + " ")), key=len, default="")
     require(path or answer["verdict"] != "PASS", "PASS evidence must start with a changed path")
     fact = evidence[len(path):].strip()
-    require(visible_text(fact).upper() not in ("PASS", "FAIL", "BLOCKED"),
-            "A verdict is not a supporting fact")
+    check_fact(fact)
     return f"{code_span(path)} {plain(fact)}" if path else plain(fact)
 
 
@@ -1211,7 +1252,7 @@ def astra_body(pr, sdk, key, verdict, evidence):
             f"Base {base} · Head {head}" + (f" · SDK {sdk}" if sdk else ""))
 
 
-def astra_review(pr, sdk, key):
+def astra_review(pr, sdk, key, files):
     """A maintainer attests a local session. The runner never receives its credentials or session ID."""
     head = pr["head"]["sha"]
     marker = f"<!-- astra-review:v1 {key} "
@@ -1231,8 +1272,14 @@ def astra_review(pr, sdk, key):
         require(verdict in ("PASS", "FAIL", "BLOCKED") and line == marker + verdict + " -->",
                 "Invalid local review marker")
         evidence = prose.partition("\n\n")[2].rpartition("\n\n")[0]
-        require(visible_text(evidence) and body == astra_body(pr, sdk, key, verdict, evidence)
+        require(len(evidence.splitlines()) == 1 and body == astra_body(pr, sdk, key, verdict, evidence)
                 and unedited_submission(row), "Check the local Astra review and pins")
+        # astra-note formats the cited path as a Markdown code span. Verify it
+        # against this packet and require an observation after the path.
+        labels = (code_span(name) + " " for name in files)
+        label = max((p for p in labels if evidence.startswith(p)), key=len, default="")
+        require(label or verdict != "PASS", "Astra PASS must cite a changed path")
+        check_fact(evidence[len(label):])
         verified.append((verdict, row))
     require(len(verified) <= 1, "Multiple local reviews for one comparison. Reconcile manually.")
     return verified[0] if verified else ("MISSING", None)
@@ -1246,7 +1293,7 @@ def local_input(number, action):
     require(eligible(pr), "PR closed, draft or ineligible")
     sdk = sdk_revision()
     packet, lines, files = comparison(pr, sdk)
-    key = round_key(pr, sdk)
+    key = round_key(pr, sdk, packet)
     # These untrusted bodies can inform local triage. Only CI can verify
     # their signatures, and no reviewer receives the other models' feedback.
     pair = {}
@@ -1256,9 +1303,13 @@ def local_input(number, action):
         for model in MODELS:
             if row["body"].startswith(prefix(key, model)):
                 require(model not in pair, "Duplicate Gemini reviews. Inspect the comparison.")
+                marker, _, prose = row["body"].partition("\n\n")
+                status = marker.removeprefix(prefix(key, model))
+                require(re.fullmatch(r"(PASS|FAIL|BLOCKED) [a-f0-9]{64} -->", status) and visible_text(prose),
+                        "Malformed Gemini review. Reconcile in CI.")
                 pair[model] = row
     require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
-    verdict, astra = astra_review(pr, sdk, key)
+    verdict, astra = astra_review(pr, sdk, key, files)
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
         if action == "astra-input":
@@ -1273,7 +1324,8 @@ def local_input(number, action):
             result = {"commit_id": pr["head"]["sha"], "body": body, "findings": answer["findings"]}
     else:
         require(astra and verdict != "BLOCKED", "Wait for a complete independent Astra review")
-        require(all(" BLOCKED " not in row["body"].splitlines()[0] for row in pair.values()),
+        require(all(" BLOCKED " not in row["body"].splitlines()[0]
+                    and "<!-- manual-anchor -->" not in row["body"].splitlines() for row in pair.values()),
                 "Resolve blocked reviews before preparing a fix")
         result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
@@ -1296,7 +1348,7 @@ def run(number):
     pr = live_base(pr)
     sdk = sdk_revision()
     packet, lines, files = comparison(pr, sdk)
-    key = round_key(pr, sdk)
+    key = round_key(pr, sdk, packet)
     sessions = set()
     done = previous(path, key, pr["head"]["sha"], sessions)
     pending = [m for m in MODELS if m not in done]
@@ -1342,7 +1394,7 @@ def run(number):
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
     require(done == dict.fromkeys(MODELS, "PASS"),
             "Both Gemini reviews must pass. Check the PR and batch status.")
-    verdict, _ = astra_review(pr, sdk, key)
+    verdict, _ = astra_review(pr, sdk, key, files)
     require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
     check_current(pr, sdk)
     print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")

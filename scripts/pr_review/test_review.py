@@ -171,8 +171,9 @@ class ReviewTests(unittest.TestCase):
                 r.require(name not in self.objects, "Existing object")
                 self.objects[name] = json.loads(data)
             if name.endswith("/predictions.jsonl"):
-                job = next(j for j in self.jobs.values()
-                           if name.startswith(j["outputInfo"]["gcsOutputDirectory"].split("/", 3)[-1]))
+                # A different worker may not have looked up its job yet.
+                job = next(j for j in self.jobs.values() if "outputInfo" in j
+                           and name.startswith(j["outputInfo"]["gcsOutputDirectory"].split("/", 3)[-1]))
                 model = job["model"].split("/")[-1]
                 source = job["inputConfig"]["gcsSource"]["uris"][0].split("/", 3)[-1]
                 request = copy.deepcopy(self.objects[source]["request"])
@@ -245,14 +246,20 @@ class ReviewTests(unittest.TestCase):
         self.sleep.side_effect = None
         store = r.storage
 
-        def change_during_upload(bucket, name, *args, **kwargs):
-            if name.endswith("/input.jsonl"):
+        def change_during_upload(bucket, name, data=None, **options):
+            result = store(bucket, name, data, **options)
+            if name.endswith("/input.jsonl") and data is not None:
                 self.pr["draft"] = True
-            return store(bucket, name, *args, **kwargs)
+            return result
 
         with patch.object(r, "storage", side_effect=change_during_upload), self.assertRaises(r.Blocked):
             r.run(7)
         self.assertFalse(self.calls or self.jobs)
+        self.assertTrue(any(name.endswith("/input.jsonl") for name in self.objects))
+        self.pr["draft"] = False
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
 
     def test_automatic_limit_persists_across_reopen_and_all_trigger_types(self):
         self.use_batch()
@@ -270,7 +277,7 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(r.Blocked, "Three automatic rounds"):
                 r.run(7)
         self.assertEqual(len(self.jobs), 6)
-        key = r.round_key(self.pr, None)
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
         with self.dispatch(key):
             with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
                 r.run(7)
@@ -295,7 +302,7 @@ class ReviewTests(unittest.TestCase):
                 yield
 
     def test_manual_round_checks_human_actor_role_ref_and_exact_pr(self):
-        key = r.round_key(self.pr, None)
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
         for invalid in ({"number": 8}, {"role": "write"}, {"user_type": "Bot"}):
             with self.dispatch(key, **invalid):
                 self.assertFalse(r.approved_extra_round(7, key))
@@ -343,15 +350,15 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(r.Blocked):
             r.run(7)
         with self.assertRaisesRegex(r.Blocked, "Packet differs"):
-            r.reserve_round(self.pr, None, r.round_key(self.pr, None), "replacement")
+            r.reserve_round(self.pr, None, r.round_key(self.pr, None, r.comparison(self.pr, None)[0]), "replacement")
         self.assertEqual(len(self.jobs), 2)
 
     def astra_attestation(self, verdict="PASS"):
         self.local_review.stop()
-        key = r.round_key(self.pr, None)
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
         actor = {"type": "User", "id": 13, "login": "reviewer"}
         self.role = {"role_name": "maintain", "user": actor}
-        body = r.astra_body(self.pr, None, key, verdict, "doc.md adds d after c.")
+        body = r.astra_body(self.pr, None, key, verdict, r.supporting_text(PASS, {"doc.md"}))
         self.lookup = {"data": {"node": {"id": "node-one", "body": body, "lastEditedAt": None}}}
         row = {"id": 79, "node_id": "node-one", "body": body, "user": actor,
                "commit_id": self.pr["head"]["sha"], "state": "COMMENTED"}
@@ -388,19 +395,19 @@ class ReviewTests(unittest.TestCase):
 
     def test_local_attestation_rejects_stale_untrusted_duplicate_or_edited_results(self):
         row = self.astra_attestation()
-        key = r.round_key(self.pr, None)
-        self.assertEqual(r.astra_review(self.pr, None, key)[0], "PASS")
-        self.assertEqual(r.astra_review(self.pr, None, "e" * 64)[0], "MISSING")
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "PASS")
+        self.assertEqual(r.astra_review(self.pr, None, "e" * 64, {"doc.md"})[0], "MISSING")
         for change in ({"commit_id": "d" * 40}, {"user": {"type": "Bot"}}, {"state": "APPROVED"}):
             with patch.dict(row, change):
-                self.assertEqual(r.astra_review(self.pr, None, key)[0], "MISSING")
+                self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "MISSING")
         with patch.dict(self.role, role_name="write"):
-            self.assertEqual(r.astra_review(self.pr, None, key)[0], "MISSING")
+            self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "MISSING")
         with patch.dict(self.lookup["data"]["node"], lastEditedAt="yesterday"), self.assertRaises(r.Blocked):
-            r.astra_review(self.pr, None, key)
+            r.astra_review(self.pr, None, key, {"doc.md"})
         self.reviews.append(dict(row, id=100))
         with self.assertRaisesRegex(r.Blocked, "Multiple local"):
-            r.astra_review(self.pr, None, key)
+            r.astra_review(self.pr, None, key, {"doc.md"})
 
     def test_failed_astra_requires_one_local_fix_without_another_pair(self):
         self.astra_attestation("FAIL")
@@ -409,6 +416,148 @@ class ReviewTests(unittest.TestCase):
                 r.run(7)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(len(r.local_input(7, "collect")["reviews"]), 3)
+
+    def test_batch_recovers_input_upload_before_any_paid_request(self):
+        self.use_batch()
+        store = r.storage
+
+        def interrupted(bucket, name, data=None, **options):
+            if name.endswith("/input.jsonl") and data is not None:
+                # The upload may have succeeded despite the missing acknowledgment.
+                if b"Architecture, Security" in data:
+                    store(bucket, name, data, **options)
+                raise TimeoutError
+            return store(bucket, name, data, **options)
+
+        with patch.object(r, "storage", side_effect=interrupted), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(self.jobs)
+        self.assertEqual(sum(name.endswith("/input.jsonl") for name in self.objects), 1)
+        self.assertFalse(any(k.startswith("claims/") and "/rounds/" not in k for k in self.objects))
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        r.run(7)
+        self.assertEqual(len(self.reviews), 2)
+        self.assertEqual(len(self.jobs), 2)
+
+    def test_input_mismatch_cannot_start_paid_job(self):
+        self.use_batch()
+        store = r.storage
+
+        def changed(bucket, name, *args, **kwargs):
+            if name.endswith("/input.jsonl"):
+                return {"request": {"contents": []}}
+            return store(bucket, name, *args, **kwargs)
+
+        with patch.object(r, "storage", side_effect=changed), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(self.jobs)
+        self.assertIn("Stored batch input differs", self.log.getvalue())
+
+    def test_job_two_can_finish_before_first_lookup(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states["2"] = "JOB_STATE_SUCCEEDED"
+        model = self.jobs["2"]["model"].split("/")[-1]
+        packet = self.calls[0][1]
+        key = r.round_key(self.pr, None, packet)
+        _, _, answer = r.batch_review(model, packet, key, self.fail)
+        self.assertEqual(answer, PASS)
+        self.assertNotIn("outputInfo", self.jobs["1"])
+
+    def test_lost_vertex_acknowledgment_never_repeats_a_paid_job(self):
+        self.use_batch()
+        send = r.api
+
+        def interrupted(host, path, *args, **options):
+            result = send(host, path, *args, **options)
+            if host == "aiplatform.googleapis.com" and path.endswith("/batchPredictionJobs"):
+                raise TimeoutError
+            return result
+
+        with patch.object(r, "api", side_effect=interrupted), self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+        self.assertIn("Submission already reserved", self.log.getvalue())
+
+    def test_merge_and_split_hunks_have_the_same_changes(self):
+        merged = "@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n-d\n+D\n e"
+        split = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n@@ -4,2 +4,2 @@\n-d\n+D\n e"
+        file = dict(FILE, patch=merged, deletions=2)
+        self.files = [file]
+        self.diff = self.diff.replace(FILE["patch"], split)
+        packet, lines, _ = r.comparison(self.pr, None)
+        self.assertEqual(lines, r.changed_lines(file))
+        self.assertTrue(json.loads(packet)["diff"].endswith(split + "\n"))
+        for bad in (split.replace("+B", "+X"), split.replace(" e", " E"),
+                    split.replace("-4,2 +4,2", "-5,2 +5,2"), split[:-3], "",
+                    split + "\n\\ No newline at end of file"):
+            with self.subTest(bad=bad), self.assertRaises(r.Blocked):
+                r.verified_patch(file, "", bad)
+
+    def test_exact_rendering_is_part_of_the_round(self):
+        r.run(7)
+        self.diff = self.diff.replace("index ", "old mode 100644\nnew mode 100755\nindex ")
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
+            self.assertEqual(r.select({}), [7])
+            r.run(7)
+            self.assertEqual(r.select({}), [])
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.reviews), 4)
+
+    def test_attestation_checks_rendered_file_and_fact_in_ci_and_scan(self):
+        row = self.astra_attestation()
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        r.run(7)
+        for evidence in ("PASS", "A fact without a path", "` other.md ` changes a line",
+                         "` doc.md ` PASS", "` doc.md ` ...", "` doc.md ` ok\n\nextra"):
+            body = r.astra_body(self.pr, None, key, "PASS", evidence)
+            with (self.subTest(evidence=evidence), patch.dict(row, body=body),
+                  patch.dict(self.lookup["data"]["node"], body=body),
+                  patch.dict(os.environ, GITHUB_EVENT_NAME="schedule")):
+                self.assertEqual(r.select({}), [7])
+                with self.assertRaises(r.Blocked):
+                    r.run(7)
+                with self.assertRaises(r.Blocked):
+                    r.local_input(7, "collect")
+        self.assertEqual(len(self.calls), 2)
+        r.run(7)
+
+    def test_astra_input_cannot_change_diff_context_after_gemini(self):
+        self.local_review.stop()
+        with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
+            r.run(7)
+        prepared = r.local_input(7, "astra-input")
+        changed = "@@ -2 +2,2 @@\n-b\n+c\n+d"
+        self.diff = self.diff.replace(FILE["patch"], changed)
+        self.files = [dict(FILE, patch=changed)]
+        self.assertEqual(r.changed_lines(FILE), r.changed_lines(self.files[0]))
+        with self.assertRaisesRegex(r.Blocked, "Wait for both"):
+            r.local_input(7, "astra-input")
+        with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
+            r.run(7)
+        self.assertNotEqual(prepared["key"], r.local_input(7, "astra-input")["key"])
+        payload = json.dumps({"key": prepared["key"], "answer": PASS})
+        with patch.object(r.sys, "stdin", io.StringIO(payload)), self.assertRaisesRegex(r.Blocked, "another comparison"):
+            r.local_input(7, "astra-note")
+
+    def test_local_handoff_rejects_broken_gemini_marker_and_manual_review(self):
+        self.astra_attestation()
+        r.run(7)
+        row = self.reviews[1]
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        malformed = r.prefix(key, next(iter(r.MODELS))) + "BROKEN"
+        with patch.dict(row, body=malformed), self.assertRaisesRegex(r.Blocked, "Malformed Gemini"):
+            r.local_input(7, "collect")
+        with (patch.dict(row, body=row["body"] + "\n\n<!-- manual-anchor -->"),
+              self.assertRaisesRegex(r.Blocked, "Resolve blocked")):
+            r.local_input(7, "collect")
 
     def test_batch_rejects_drafts_before_any_reservation(self):
         self.use_batch()

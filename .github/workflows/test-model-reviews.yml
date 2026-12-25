@@ -26,10 +26,15 @@ jobs:
           require "yaml"
           jobs = YAML.safe_load(File.read(".github/workflows/model-reviews.yml")).fetch("jobs")
           pins = %w[select review].map do |job|
-            steps = jobs.fetch(job).fetch("steps")
+            config = jobs.fetch(job)
+            abort "Missing review environment" unless config.dig("environment", "name") == "model-reviews"
+            steps = config.fetch("steps")
             checkout = steps.select { |s| s["uses"].to_s.start_with?("actions/checkout@") }
             abort "Expected one checkout per job" unless checkout.size == 1
-            checkout.first.fetch("with").fetch("ref")
+            options = checkout.first.fetch("with")
+            abort "Unexpected source" unless options["repository"] == "Software-Partner-Professionals/exactconnect"
+            abort "Checkout must not retain credentials" unless options["persist-credentials"] == false
+            options.fetch("ref")
           end
           abort "Expected one shared script commit" unless pins.uniq.size == 1 && /\A[0-9a-f]{40}\z/.match?(pins.first)
           blobs = [pins.first, "HEAD"].map do |ref|

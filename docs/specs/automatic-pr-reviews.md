@@ -153,10 +153,11 @@ in the log. It does not start another job.
 
 To reconcile sooner, run **Actions → Gemini Batch reviews → Run workflow**
 on main with just the PR number. The same comparison and acceptance text
-reuse the bot's posted reviews. Changing the base, head, pinned dependency,
-rendered instructions, response schema or effective review input starts
-a new round. Edits to stripped template comments or outer whitespace leave
-the review input unchanged.
+reuse the bot's posted reviews. The comparison key binds all three reviewers
+to the exact packet, including the rendered diff, base, head, dependency
+revision, rules and acceptance text. Changes to the packet, role prompts,
+schema or generation settings start a new round. Edits to stripped template
+comments or outer whitespace leave the review input unchanged.
 
 ### Local Astra review and grouped fixes
 
@@ -191,7 +192,9 @@ A maintainer verifies the findings and submits one COMMENT review on the
 given commit using the generated body unchanged. Attach distinct findings
 to the affected lines or files and reference shared discussions. CI checks
 the author's permission, original unedited review, comparison key, model,
-verdict and pins. The maintainer verifies the local session itself. A copied
+verdict and pins. For PASS, CI also verifies the cited path against the
+changed files and checks for a supporting observation beyond the verdict.
+The maintainer verifies the claim and the local session itself. A copied
 or edited review cannot replace that evidence. Reconcile CI after posting.
 
 ```bash
@@ -212,9 +215,11 @@ the original job and submission.
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
 with write permission for PR comments. Only the pinned review script runs. It
 reads the file list, patches and raw diff from the same comparison of the live
-base and head commits. It checks hunk lengths, line totals and patch content
-and includes file modes. It sends the diff, PR text and repository
-rules from the base to the providers. Missing, empty or incomplete policy files
+base and head commits. GitHub may combine nearby hunks in the JSON patch
+but split them in the raw diff. Both representations must have valid hunk
+lengths, matching change counts, identical changed lines and coordinates,
+and consistent shared context. Reviewers receive the raw diff with file
+modes, PR text and repository rules from the base. Missing, empty or incomplete policy files
 stop the review. It never checks out the PR,
 interpolates its content in shell commands or lets a reviewer call tools.
 For fork PRs, a maintainer must add the `review-models` label to authorize
@@ -251,9 +256,11 @@ public access prevention and uniform bucket access. Expire `reviews/` inputs,
 job references and outputs after seven days. Account for soft-delete retention.
 
 Preserve the reservations under `claims/` outside that lifecycle
-rule. The ledger stores only digests and round numbers. Atomic create-only writes prevent
-concurrent submissions, including after a lost response. An existing claim
-without a job reference, a failed job or an expired output blocks automatic
+rule. The ledger stores only digests and round numbers. A retry can resume
+an interrupted input upload or reuse an identical uploaded request. Only
+after verifying the input and current comparison does the runner reserve
+the paid submission with an atomic create-only write. An existing submission
+claim without a job reference, a failed job or an expired output blocks automatic
 resubmission. Inspect the private job history first. A maintainer can recover
 the exact job reference or complete a fresh reviewed comparison. Do not remove
 claims on a timer or enable online fallback.
