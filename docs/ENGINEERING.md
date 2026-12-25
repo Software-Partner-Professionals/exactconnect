@@ -52,9 +52,9 @@ Start with existing tools, linters, schema validators, architecture tests and sm
 
 Use deterministic-first verification: executable checks for build, tests, architecture, schemas, API differences, security, documentation consistency and applicable mutation testing. Separate semantic review from implementation. Use specialized independent reviewers for specification, architecture, code, tests, documentation and anti-slop, security and adversarial verification according to change risk. Support significant findings with evidence.
 
-Software Partner Professionals (SPP) maintainers arrange four independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details, session identifiers and credentials out of public discussions.
+Software Partner Professionals (SPP) maintainers arrange three independent reviews for every public pull request. Contributors can submit changes without company accounts, model subscriptions or access to a private project board. Maintainers record the public acceptance criteria and verification results on the PR, keeping private task details, session identifiers and credentials out of public discussions.
 
-Use separate, fresh sessions of GPT-6.3, GPT-6.2, Gemini Neon and Gemini Hydrogen. Select the latest available version of each Gemini family. Give all four the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all four after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
+Use separate, fresh sessions of GPT-6.3 Astra, Gemini Neon and Gemini Hydrogen. The Astra reviewer runs in a clean local Codex session separate from the implementation session. Neon and Hydrogen use independent Vertex Batch jobs. Select the latest available version of each Gemini family. Give all three the same requirements and diff without sharing other verdicts. Require a passing review from each model for the same base and head commits before merge. Revalidate all three after either commit changes. A missing model blocks merge. Assign required specialist roles to these reviewers and add independent sessions when needed. Human approval and repository protections still apply.
 
 Route reviews using protected rules based on the change scope, affected contracts, dependencies and risk. Agents may escalate risk but must not unilaterally lower mandatory requirements. Apply incremental verification to changed and affected areas; use broader independent and adversarial review for significant or sensitive changes. Documentation review combines deterministic checks with independent semantic assessment of accuracy, clarity, brevity, freshness and redundancy.
 
@@ -70,7 +70,7 @@ Protect quality policies, review routing, gate configuration and evaluation crit
 
 ### Merge authority
 
-While ExactConnect has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all four independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
+While ExactConnect has one active maintainer, that maintainer may merge their own PR. An agent acting for the maintainer may merge its own work only on the maintainer’s explicit instruction. Record that authorization on the PR. Before merging, verify all three independent reviews on the current base and head, required specialist reviews, passing mandatory checks and resolution of every blocker. Keep the PR requirement and branch protections in force.
 
 Limit any GitHub exception to that maintainer and to PR merges. It permits no direct pushes, self-approval of reviews or releases, or skipped checks. As soon as a second maintainer joins, remove the GitHub exception and restore the usual approval rules. Authors and agents must then leave their own PRs for someone else to merge.
 
@@ -84,7 +84,7 @@ Use GitHub Actions as the selected deterministic orchestration mechanism for the
 - [Individual model reviews](specs/automatic-pr-reviews.md) and threads for fixes tied to the reviewed commits. Validate JSON reports for all automated checks against versioned JSON schemas and bind them to the tested revision.
 - Protected merge and release rules that enforce mandatory checks and human approval boundaries.
 
-Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required four reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
+Keep verification logic portable and callable outside GitHub Actions where practical. Do not build a custom multi-agent platform for the MVP. Use measured quality, cost and latency to evaluate verification tools, model choices, thresholds, reviewer combinations and review budgets. Experiments cannot replace the required three reviews without an approved policy change. This is the accepted implementation direction, not a claim that the harness is operational.
 
 Maintain reproducible bootstrap, build, lint, test and verification workflows.
 

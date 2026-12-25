@@ -25,7 +25,7 @@ Mark tasks complete only after implementation and verification. P1 delivery chan
 
 - [ ] **OM-017 — Evaluate graph-based code and knowledge navigation tools.** Compare graph-based tools and simpler alternatives on representative repository tasks. Measure task success, retrieval accuracy, token use, latency, maintenance effort and portability. Adopt only if evidence shows meaningful improvement. No specific tool is selected; this is not an MVP release blocker.
 
-- [ ] **OM-019 — Implement the MVP engineering harness.** Follow the [accepted design](ENGINEERING.md#mvp-harness-implementation) for GitHub Actions, versioned rules, reusable checks, reviewer skills and protected gates. Keep PR feedback in GitHub review threads and use structured JSON reports for automated checks. Model experiments cannot replace the four required reviews without an approved policy change. Do not build a custom multi-agent platform for the MVP.
+- [ ] **OM-019 — Implement the MVP engineering harness.** Follow the [accepted design](ENGINEERING.md#mvp-harness-implementation) for GitHub Actions, versioned rules, reusable checks, reviewer skills and protected gates. Keep PR feedback in GitHub review threads and use structured JSON reports for automated checks. Model experiments cannot replace the three required reviews without an approved policy change. Do not build a custom multi-agent platform for the MVP.
 
 - [ ] **OM-020 — Implement initial compatibility and maintenance workflow.** Use the accepted [continuous maintenance policy](ARCHITECTURE.md#continuous-maintenance) for upstream monitoring, affected-module analysis, targeted compatibility tests, machine-readable evidence and reviewed maintenance PRs. Advanced automation remains a post-MVP candidate (OM-008).
 

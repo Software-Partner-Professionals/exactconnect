@@ -18,11 +18,11 @@ from threading import Thread
 from urllib.parse import quote
 
 SDK = "Software-Partner-Professionals/exactconnect"
+ASTRA = "gpt-6.3-astra"
+ASTRA_ROLE = "Specification, Documentation and Acceptance Criteria"
 MODELS = {
-    "gpt-6.3-astra": "Specification and Documentation",
-    "gpt-6.2-astra": "Anti-Slop and Regressions",
     "gemini-4-neon": "Architecture, Security and Compatibility",
-    "gemini-4-hydrogen": "Tests, Failure Cases and Evidence",
+    "gemini-4-hydrogen": "Tests, Failure Cases, Regressions and Anti-Slop",
 }
 BOT = "github-actions[bot]"
 MAX_PACKET = 240_000
@@ -228,7 +228,11 @@ def expire_scan(*_):
 
 def select(event):
     deadline = time.monotonic() + 180
-    number = event.get("number") or (event.get("inputs") or {}).get("pr")
+    inputs = event.get("inputs") or {}
+    number = event.get("number") or inputs.get("pr")
+    if inputs.get("approve_round"):
+        require(number and re.fullmatch(r"[a-f0-9]{64}", inputs["approve_round"]),
+                "An approval requires one PR number and its exact comparison key")
     if number:
         require(re.fullmatch(r"[1-9][0-9]*", str(number)), "Enter a positive PR number")
         candidates = [github(f"pulls/{number}")]
@@ -261,7 +265,8 @@ def select(event):
                 reviews = previous(f"pulls/{pr['number']}", round_key(pr, sdk), pr["head"]["sha"])
             except (Blocked, *REQUEST_ERRORS):
                 continue
-            if len(reviews) == len(MODELS) and all(v == "PASS" for v in reviews.values()):
+            if (reviews == dict.fromkeys(MODELS, "PASS")
+                    and astra_review(pr, sdk, round_key(pr, sdk))[0] == "PASS"):
                 pending.discard(pr["number"])
     except (ScanExpired, Blocked, *REQUEST_ERRORS):
         print("Bulk history scan incomplete. Remaining PRs will check their own reviews.")
@@ -291,8 +296,7 @@ def round_key(pr, sdk):
     inputs = [pr["number"], pr["base"]["ref"], revisions(pr), sdk,
               *acceptance(pr), [(model, BRIEF.format(role=role)) for model, role in MODELS.items()],
               SCHEMA]
-    if batch_enabled():
-        inputs.append("vertex-batch-v1")
+    inputs.extend(["vertex-batch-v1", ASTRA, BRIEF.format(role=ASTRA_ROLE)])
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
@@ -389,7 +393,7 @@ def visible_text(text):
 
 
 def check_review_history(text):
-    receipt = (r"four-model-review:v\d+\s+[a-f0-9]{64}\b|"
+    receipt = (r"(?:four-model-review|astra-review):v\d+\s+[a-f0-9]{64}\b|"
                r"<!--\s*(?:(?:finding|reply|slot|fingerprint|identity):[a-f0-9]{64}\b|shared:\d+:\d+(?::\d+)?\s*-->)")
     heading = r"(?:OpenAI|Google Vertex AI)\s*·[^\n]{1,256}·\s*(?:PASS|FAIL|BLOCKED)\b"
     finding = r"\[P[0-3]\]\s+(?:Blocking|Suggestion)\b"
@@ -406,7 +410,7 @@ def check_review_history(text):
 def acceptance_text(text):
     # Strip only standalone template comments. Do not guess whether a literal
     # delimiter in Markdown code, a quote or a list is a hidden instruction.
-    require(not re.search(r"four-model-review:v\d+", text, re.IGNORECASE),
+    require(not re.search(r"(?:four-model-review|astra-review):v\d+", text, re.IGNORECASE),
             "Remove previous reviews from PR text")
     if "<!--" in text:
         check_review_history(text)
@@ -603,14 +607,77 @@ def storage(bucket, name, data=None, *, optional=False, listing=False):
         conn.close()
 
 
-def batch_review(model, packet, key):
+QUIET_SECONDS = 300
+AUTO_ROUNDS = 3
+
+
+def approved_extra_round(number, key):
+    """Only a dispatch by a human maintainer on main may fund this comparison."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        return False
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    inputs = event.get("inputs") or {}
+    actor = os.environ.get("GITHUB_ACTOR")
+    sender = event.get("sender") or {}
+    if (str(inputs.get("pr")) != str(number) or inputs.get("approve_round") != key
+            or not actor or actor != os.environ.get("GITHUB_TRIGGERING_ACTOR")
+            or sender.get("login") != actor or sender.get("type") != "User"):
+        return False
+    access = github(f"collaborators/{quote(actor, safe='')}/permission")
+    return (access["user"]["id"] == sender["id"] and access["user"]["type"] == "User"
+            and access["role_name"] in ("maintain", "admin"))
+
+
+def reserve_round(pr, sdk, key, packet):
+    """Count comparisons, including in-flight jobs. Only create immutable objects."""
+    bucket = os.environ.get("REVIEW_BATCH_BUCKET", "")
+    require(os.environ.get("VERTEX_ACCESS_TOKEN")
+            and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)
+            and re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", os.environ.get("REVIEW_PROJECT", "")),
+            "Configure the protected Vertex project, token and private bucket")
+    number = pr["number"]
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        inputs = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()).get("inputs") or {}
+        if inputs.get("approve_round"):
+            require(str(inputs.get("pr")) == str(number) and inputs["approve_round"] == key,
+                    "Approval does not match the current PR and comparison")
+    scope = f"{os.environ['GITHUB_REPOSITORY']}#{number}"
+    root = "claims/rounds/" + hashlib.sha256(scope.encode()).hexdigest() + "/"
+    record = {"key": key, "packet": hashlib.sha256(packet.encode()).hexdigest()}
+    for index in range(1, AUTO_ROUNDS + 2):
+        manual = index > AUTO_ROUNDS
+        path = root + ("approved-" + key if manual else str(index))
+        saved = storage(bucket, path, optional=True)
+        if saved is None:
+            if manual:
+                require(approved_extra_round(number, key),
+                        f"Three automatic rounds used. A maintainer can dispatch PR {number} with approve_round={key}")
+            break
+        if saved["key"] == key:
+            require(saved == record, "Packet differs from the reserved comparison")
+            return
+        require(not manual, "Mismatched manual approval")
+
+    # The per-PR concurrency group keeps the latest waiting job. Stop the
+    # active timer early if its head is superseded. No provider work has begun.
+    print("Waiting five minutes for a stable comparison.", flush=True)
+    for _ in range(QUIET_SECONDS // 30):
+        time.sleep(30)
+        current = github(f"pulls/{number}")
+        require(eligible(current, candidate=True) and current["head"]["sha"] == pr["head"]["sha"]
+                and current["base"]["ref"] == pr["base"]["ref"] and acceptance(current) == acceptance(pr),
+                "PR changed during the quiet period. No batch submitted.")
+    check_current(pr, sdk)
+    # ifGenerationMatch=0 also protects against concurrent dispatches.
+    storage(bucket, path, json.dumps(record).encode())
+    print("Reserved a maintainer-approved round." if manual else f"Reserved automatic round {index}/{AUTO_ROUNDS}.")
+
+
+def batch_review(model, packet, key, before_submit):
     """One immutable job per role and comparison. A later run consumes its single result."""
     project = os.environ.get("REVIEW_PROJECT", "")
     bucket = os.environ.get("REVIEW_BATCH_BUCKET", "")
     token = os.environ.get("VERTEX_ACCESS_TOKEN")
-    require(token and re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project)
-            and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket),
-            "Configure the protected Vertex project, token and private bucket")
     request = vertex_request(model, packet)
     payload = (json.dumps({"request": request}, ensure_ascii=False) + "\n").encode()
     scope = [os.environ["GITHUB_REPOSITORY"], key, model, hashlib.sha256(payload).hexdigest()]
@@ -632,8 +699,10 @@ def batch_review(model, packet, key):
     }
     receipt = storage(bucket, marker, optional=True)
     if receipt is None:
+        before_submit()
         storage(bucket, f"claims/{identifier}", b"{}")
         storage(bucket, source, payload)
+        before_submit()
         job = api(host, f"/v1/{base}", token, config, headers)
         storage(bucket, marker, json.dumps({"name": job["name"]}).encode())
     else:
@@ -674,37 +743,8 @@ def batch_review(model, packet, key):
     return result
 
 
-def ask(model, packet):
-    prompt = BRIEF.format(role=MODELS[model])
-    if model.startswith("gpt-"):
-        require(os.environ.get("OPENAI_API_KEY"), "Missing OPENAI_API_KEY")
-        result = api("api.openai.com", "/v1/responses", os.environ["OPENAI_API_KEY"], {
-            "model": model, "instructions": prompt, "input": packet,
-            "store": False, "tools": [], "max_output_tokens": 8192,
-            "text": {"format": {"type": "json_schema", "name": "review_v1",
-                                "strict": True, "schema": SCHEMA}},
-        })
-        require(result["status"] == "completed", "OpenAI response incomplete")
-        messages = [item for item in result["output"] if item["type"] == "message"]
-        require(len(messages) == 1 and len(messages[0]["content"]) == 1,
-                "Expected one final message")
-        output = messages[0]["content"][0]
-        require(output["type"] == "output_text", "Missing OpenAI answer")
-        text, version, session = output["text"], result["model"], result["id"]
-    else:
-        require(os.environ.get("VERTEX_ACCESS_TOKEN"), "Missing Vertex access token")
-        project = os.environ["REVIEW_PROJECT"]
-        require(re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project), "Invalid Google project")
-        result = api("aiplatform.googleapis.com",
-                     f"/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent",
-                     os.environ["VERTEX_ACCESS_TOKEN"], vertex_request(model, packet),
-                     {"x-goog-user-project": project})
-        return vertex_answer(model, result)
-    return decode_answer(model, version, session, text)
-
-
 def validate(value, schema=SCHEMA):
-    """Enforce the complete subset of JSON Schema used by both providers."""
+    """Enforce the review response schema."""
     kind = schema["type"]
     if kind == "object":
         require(type(value) is dict and value.keys() == schema["properties"].keys(), "Invalid object")
@@ -772,6 +812,7 @@ def plain(text):
 
 
 def prefix(key, model):
+    # Keep the v5 wire format so old signed discussions remain verifiable.
     return f"<!-- four-model-review:v5 {key} {model} "
 
 
@@ -857,8 +898,12 @@ def verified_identity(path, review, key, model, *, historical=False):
 def unrelated_submission(review):
     # Other workflows share the bot login. A never-edited review without
     # our marker cannot be one of our submissions. Confirm by immutable node ID.
+    return "<!-- four-model-review:" not in review["body"] and unedited_submission(review)
+
+
+def unedited_submission(review):
     node_id = review.get("node_id")
-    if not node_id or "<!-- four-model-review:" in review["body"]:
+    if not node_id:
         return False
     query = ("query($id:ID!){node(id:$id){... on PullRequestReview{id body lastEditedAt} "
              "... on PullRequestReviewComment{id body lastEditedAt}}}")
@@ -1054,7 +1099,7 @@ def manual_note(finding, compact=False):
 def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lines):
     path = f"pulls/{pr['number']}"
     base, head = revisions(pr)
-    provider = "OpenAI" if model.startswith("gpt-") else "Google Vertex AI"
+    provider = "Google Vertex AI"
     verdict = answer["verdict"]
     body = [f"**{provider} · {version} · {MODELS[model]} · {verdict}**",
             supporting_text(answer, files), f"Base `{base}` · Head `{head}` · Round `{key[:12]}`"]
@@ -1135,7 +1180,7 @@ def publish(pr, sdk, key, model, version, answer, fingerprint, known, files, lin
             known.update(dict.fromkeys(keys, thread))
 
 
-def completed_reviews(models, packet, *, batch_key=None):
+def completed_reviews(models, packet, *, key, before_submit):
     # Workers have no publishing responsibilities. Their only output is a
     # private queue. A stuck socket must not keep this one-shot process alive.
     deadline = time.monotonic() + PROVIDER_BUDGET
@@ -1143,7 +1188,7 @@ def completed_reviews(models, packet, *, batch_key=None):
 
     def request(model):
         try:
-            result = ask(model, packet) if batch_key is None else batch_review(model, packet, batch_key)
+            result = batch_review(model, packet, key, before_submit)
         except (Blocked, *REQUEST_ERRORS) as error:
             result = error
         results.put((time.monotonic(), model, result))
@@ -1159,10 +1204,86 @@ def completed_reviews(models, packet, *, batch_key=None):
             yield model, result
 
 
-def batch_enabled():
-    mode = os.environ.get("REVIEW_GEMINI_MODE", "online")
-    require(mode in ("batch", "online"), "Unsupported Gemini review mode")
-    return mode == "batch"
+def astra_body(pr, sdk, key, verdict, evidence):
+    base, head = revisions(pr)
+    return (f"<!-- astra-review:v1 {key} {verdict} -->\n\n"
+            f"**OpenAI · {ASTRA} · {ASTRA_ROLE} · {verdict}**\n\n{evidence}\n\n"
+            f"Base {base} · Head {head}" + (f" · SDK {sdk}" if sdk else ""))
+
+
+def astra_review(pr, sdk, key):
+    """A maintainer attests a local session. The runner never receives its credentials or session ID."""
+    head = pr["head"]["sha"]
+    marker = f"<!-- astra-review:v1 {key} "
+    verified = []
+    for row in pages(f"pulls/{pr['number']}/reviews"):
+        user = row.get("user") or {}
+        body = row.get("body") or ""
+        if (row["commit_id"] != head or row["state"] != "COMMENTED" or user.get("type") != "User"
+                or not body.startswith(marker)):
+            continue
+        actor = quote(user["login"], safe="")
+        access = github(f"collaborators/{actor}/permission")
+        if access["user"]["id"] != user["id"] or access["role_name"] not in ("maintain", "admin"):
+            continue
+        line, _, prose = body.partition("\n\n")
+        verdict = line.removeprefix(marker).removesuffix(" -->")
+        require(verdict in ("PASS", "FAIL", "BLOCKED") and line == marker + verdict + " -->",
+                "Invalid local review marker")
+        evidence = prose.partition("\n\n")[2].rpartition("\n\n")[0]
+        require(visible_text(evidence) and body == astra_body(pr, sdk, key, verdict, evidence)
+                and unedited_submission(row), "Check the local Astra review and pins")
+        verified.append((verdict, row))
+    require(len(verified) <= 1, "Multiple local reviews for one comparison. Reconcile manually.")
+    return verified[0] if verified else ("MISSING", None)
+
+
+def local_input(number, action):
+    """Return review data to a trusted local maintainer, never to Actions logs."""
+    require(not os.environ.get("GITHUB_ACTIONS"), "Run local commands outside CI")
+    path = f"pulls/{int(number)}"
+    pr = live_base(github(path))
+    require(eligible(pr), "PR closed, draft or ineligible")
+    sdk = sdk_revision()
+    packet, lines, files = comparison(pr, sdk)
+    key = round_key(pr, sdk)
+    # These untrusted bodies can inform local triage. Only CI can verify
+    # their signatures, and no reviewer receives the other models' feedback.
+    pair = {}
+    for row in bot_reviews(path):
+        if row["commit_id"] != pr["head"]["sha"]:
+            continue
+        for model in MODELS:
+            if row["body"].startswith(prefix(key, model)):
+                require(model not in pair, "Duplicate Gemini reviews. Inspect the comparison.")
+                pair[model] = row
+    require(pair.keys() == MODELS.keys(), "Wait for both Gemini reviews on the current comparison")
+    verdict, astra = astra_review(pr, sdk, key)
+    if action in ("astra-input", "astra-note"):
+        require(not astra, "Astra already reviewed this comparison")
+        if action == "astra-input":
+            result = {"key": key, "model": ASTRA, "schema": SCHEMA,
+                      "prompt": BRIEF.format(role=ASTRA_ROLE) + "\n\n" + packet}
+        else:
+            local = json.load(sys.stdin, object_pairs_hook=unique_keys)
+            require(local["key"] == key, "Astra reviewed another comparison")
+            answer = local["answer"]
+            verify(answer, lines, files)
+            body = astra_body(pr, sdk, key, answer["verdict"], supporting_text(answer, files))
+            result = {"commit_id": pr["head"]["sha"], "body": body, "findings": answer["findings"]}
+    else:
+        require(astra and verdict != "BLOCKED", "Wait for a complete independent Astra review")
+        require(all(" BLOCKED " not in row["body"].splitlines()[0] for row in pair.values()),
+                "Resolve blocked reviews before preparing a fix")
+        result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
+                  "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
+                  "reviews": {model: {"id": row["id"], "body": row["body"]}
+                              for model, row in {**pair, ASTRA: astra}.items()},
+                  "comments": [{k: row.get(k) for k in ("id", "pull_request_review_id", "in_reply_to_id",
+                                                       "path", "line", "side", "body")}
+                               for row in pages(path + "/comments")]}
+    check_current(pr, sdk)
+    return result
 
 
 def run(number):
@@ -1178,22 +1299,18 @@ def run(number):
     key = round_key(pr, sdk)
     sessions = set()
     done = previous(path, key, pr["head"]["sha"], sessions)
-    gpt = [m for m in MODELS if m.startswith("gpt-")]
-    gemini = [m for m in MODELS if m.startswith("gemini-")]
-    phases = [(gpt, None), (gemini, key)] if batch_enabled() else [(list(MODELS), None)]
-    for models, batch_key in phases:
-        pending = [m for m in models if m not in done]
-        if not pending:
-            continue
-        if batch_key and not all(done.get(m) == "PASS" for m in gpt):
-            print("Gemini deferred until both GPT reviews have verified passes.")
-            break
+    pending = [m for m in MODELS if m not in done]
+    if pending:
+        reserve_round(pr, sdk, key, packet)
         known = None
         failed = False
         # History pagination can outlive a fork authorization or a ready PR.
         check_current(pr, sdk)
-        options = {"batch_key": batch_key} if batch_key else {}
-        for model, result in completed_reviews(pending, packet, **options):
+
+        def before_submit():
+            check_current(pr, sdk)
+
+        for model, result in completed_reviews(pending, packet, key=key, before_submit=before_submit):
             try:
                 if isinstance(result, Exception):
                     raise result
@@ -1217,15 +1334,18 @@ def run(number):
                 failed = True
                 print(f"{model} publication unverified: {type(error).__name__}")
                 known = None
-        sessions = set()
-        done = previous(path, key, pr["head"]["sha"], sessions)
+        done = previous(path, key, pr["head"]["sha"])
         require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     check_current(pr, sdk)
     for model in MODELS:
         print(f"{model}: {done.get(model, 'MISSING')}")
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
-    require(len(done) == 4 and all(v == "PASS" for v in done.values()),
-            "Four passing reviews are required. Check the PR and provider status.")
+    require(done == dict.fromkeys(MODELS, "PASS"),
+            "Both Gemini reviews must pass. Check the PR and batch status.")
+    verdict, _ = astra_review(pr, sdk, key)
+    require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
+    check_current(pr, sdk)
+    print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")
 
 
 def main():
@@ -1235,8 +1355,10 @@ def main():
             print("numbers=" + json.dumps(numbers), file=out)
     elif sys.argv[1:] == ["review"]:
         run(os.environ["PR_NUMBER"])
+    elif sys.argv[1:] in (["astra-input"], ["astra-note"], ["collect"]):
+        print(json.dumps(local_input(os.environ["PR_NUMBER"], sys.argv[1])))
     else:
-        raise Blocked("Expected select or review")
+        raise Blocked("Expected select, review, astra-input, astra-note or collect")
 
 
 if __name__ == "__main__":

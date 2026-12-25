@@ -12,7 +12,7 @@ The roadmap tracks delivery stages and the next actionable step. Architecture de
 
 ## Delivery stages
 
-Model experiments cannot replace the [four required reviews](ENGINEERING.md#layered-verification-and-independent-review) without an approved policy change.
+Model experiments cannot replace the [three required reviews](ENGINEERING.md#layered-verification-and-independent-review) without an approved policy change.
 
 | Stage | Scope and exit condition | Status |
 | --- | --- | --- |

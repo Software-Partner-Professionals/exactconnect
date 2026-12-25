@@ -1,47 +1,90 @@
 ---
 id: automatic-pr-reviews
-title: Start four independent reviews on pull requests
+title: Run two Gemini batch reviews and a local Astra review
 type: Feature
 status: In Verification
 ---
 
-# Automatic pull request reviews
+# Automatic Gemini reviews and an independent Astra review
 
 ## Objective and scope
 
-Start the [four required reviews](../ENGINEERING.md#layered-verification-and-independent-review)
-when a PR is ready for review. Cover new and reopened PRs, pushes, retargeting
-and PRs that were already open when automation started. Skip drafts and closed PRs.
-Keep specialist reviews, verification of findings, fixes, approval and merge under
-the existing maintainer process.
+Start Gemini Neon and Gemini Hydrogen together on ready pull requests through
+[Vertex Batch](https://docs.cloud.google.com/gemini/platform/models/consumption-options/batch-inference).
+The third reviewer is a separate, read-only GPT-6.3 Astra session in local
+Codex. Its verdict is independent of the session implementing the changes.
+Follow the [three-review merge requirements](../ENGINEERING.md#layered-verification-and-independent-review).
+The workflow cannot approve, merge, or push changes.
+
+## Review loop
+
+Drafts wait. CI reuses work for the same comparison. On new input it waits
+five minutes, then starts both Gemini jobs together. After three automatic
+rounds, a maintainer decides whether to fund another. An isolated local
+Astra reviewer sees the same input without the Gemini feedback. A separate
+implementation session collects all three reviews and groups confirmed fixes
+in one push. Three passes, tests and resolved discussions precede a human
+merge decision.
+
+```mermaid
+flowchart TD
+    accTitle: Three independent reviews for one pull request
+    accDescr {
+        Arrows follow a ready PR through two parallel Gemini jobs and
+        a local Astra review. One combined fix returns to the start.
+        Retries reuse existing work. Additional rounds need approval.
+    }
+    D[Draft · no paid calls] -->|Ready| R{New comparison?}
+    R -->|Yes| L{Three rounds used?}
+    L -->|Yes| H[Wait for a maintainer]
+    H -->|Exact comparison approved| W[Wait five stable minutes]
+    L -->|No| W
+    W --> N[Gemini Neon · Batch]
+    W --> G[Gemini Hydrogen · Batch]
+    R -->|Retry| B[Reuse jobs and results]
+    N --> C[Collect both Gemini results]
+    G --> C
+    B --> C
+    C --> A[Verify or obtain isolated local Astra review]
+    A --> F{All three reviews complete?}
+    F -->|Blocked| P[Reconcile missing evidence]
+    F -->|Fixes needed| I[Local implementation · test and push one commit]
+    I --> R
+    F -->|Three passes| T[Verify tests and resolve discussions]
+    T --> M[Human merge decision]
+```
 
 ## Requirements and acceptance criteria
 
-- Run trusted automation from the default branch. Treat the PR description, paths,
-  diff and model responses as data. Never run PR code, follow PR links or expose
-  credentials, previous reviews or session IDs to reviewers.
-- Give four distinct models the same complete comparison and acceptance context
-  in fresh, independent requests. Assign separate Documentation and Anti-Slop roles.
-  Reject incomplete input, the wrong model, missing evidence and inconsistent verdicts.
-- Check the current base and head before publishing a separate COMMENT review
-  for each result. A changed comparison needs four fresh reviews. Repeating an
-  event for the same comparison must not duplicate reviews.
-- Surface a missing, blocked or failed review. A failed provider cannot pass
-  another model's slot. Never approve a PR or change branch protections.
-- In Batch mode, reserve Gemini spend for a comparison with two verified GPT
-  passes. Submit each missing Gemini role once, leave pending work blocking
-  and reconcile it on a later run. A failed or ambiguous job requires inspection.
-  Never fall back to online generation or keep a runner open for the queue.
-- Use separate private storage for each repository. Keep source, model output
-  and job identifiers out of logs. Reject mismatched results and recheck the
-  comparison before publication. Require all four passes as before.
+- Skip drafts, closed PRs and unauthorized forks. Check readiness again at
+  submission and publication. Do not send code or make paid calls for drafts.
+- Wait for five minutes of stability before reserving a new comparison. A
+  burst of pushes must yield only the latest pair of jobs. Reconciliation
+  of an already reserved comparison does not wait or use another round.
+- Allow three automatic rounds per PR over its lifetime. Each covers two
+  independent jobs. Require one explicit maintainer decision for each new
+  comparison after that, including after a reopen or a change to the base.
+- Keep the same complete diff, requirements and revision pins for all three
+  reviewers. Do not share earlier verdicts with them. Require one distinct
+  COMMENT review per model on the current head. Fail closed on missing,
+  unverifiable or inconsistent results. Stale answers cannot publish.
+- Run only pinned automation. Treat proposed code, PR text, filenames and
+  model replies as untrusted data. Never execute PR code, follow PR links
+  or send secrets to a reviewer. Reuse verified results on retries. Never
+  fall back to online generation.
+- After all three reviews arrive, the local implementation session checks
+  the combined findings, fixes confirmed issues together, runs the affected
+  tests and pushes one commit to the existing PR. If no edits are needed,
+  do not create an empty commit.
 
 ## Verification plan
 
-Exercise event selection, packet construction, provider responses, publication,
-retries and stale comparisons with offline tests. Validate workflow syntax. With
-CI credentials configured, inspect the four GitHub reviews on a test PR, push
-another commit, verify the new comparison and repeat the trigger without edits.
+Run the offline tests for eligibility, timing, round reservations, retries,
+model identity, signed reviews and stale answers. Check both workflow pins.
+After deployment, keep a test PR in draft, mark it ready and push twice within
+five minutes. Verify no earlier job was submitted. Check the two Batch jobs,
+the local Astra review and all three COMMENT reviews. Repeat the same event.
+Exercise the three-round stop and authorize just the fourth comparison.
 
 ## Operation
 
@@ -75,31 +118,96 @@ The [workflow](../../.github/workflows/model-reviews.yml) runs on GitHub-hosted
 Ubuntu runners. Each PR has a concurrency group. Pushes to main and a six-hour
 scan read the current target branch tip. Bulk runs rotate through groups of up to
 64 eligible PRs every six hours, ordered by PR number. Within each group a scan
-skips comparisons with four verified passes. It reuses recorded verdicts and
+skips comparisons with three verified passes. It reuses recorded verdicts and
 requests only missing reviews. After three minutes the selector stops checking
 history and sends the remaining eligible PRs to their individual jobs for
 verification. Individual PR events bypass the batch limit.
-The workflow uses one immutable packet in two steps. The GPT sessions run
-independently. After verifying both signed passes on GitHub, the job submits
-each missing Gemini role to [Vertex Batch](https://docs.cloud.google.com/gemini/platform/models/consumption-options/batch-inference)
-in a separate single-request job. Neither receives the GPT results. An
-unverified, missing or failed GPT review blocks new Gemini requests.
+
+For each new comparison the runner waits five minutes before reserving
+a round. A superseded head or a switch to draft ends the wait without a
+model call. The per-PR concurrency group keeps the latest waiting job.
+The runner checks eligibility again before each submission and publication.
+Switching a PR to draft cannot cancel work already accepted by Vertex.
+
+A round covers both Gemini jobs and the local Astra review of the same
+packet. Each PR has three immutable automatic reservations. The bucket
+keeps only opaque identifiers and packet digests in the round ledger.
+Partial submissions count toward the ceiling. Retries reuse their reservation
+and skip the wait. Closing, reopening and changes to base or SDK never reset
+the count. After three reservations an admin or maintainer must dispatch
+**Gemini Batch reviews** on main with the PR number and the exact
+`approve_round` value from the blocked run. This authorizes only the named
+comparison. Rerunning another person's workflow cannot grant approval.
+
+Neon and Hydrogen each receive a separate single-request job with the
+complete comparison. No earlier findings are shared. CI does not need
+OpenAI credentials. A missing or failed local verdict cannot prevent
+the Gemini requests or trigger a replacement pair.
 
 A pending batch leaves the run unsuccessful. The runner exits after submission.
-A scheduled scan or manual retry retrieves finished results, checks the job,
-request, role, model version, response ID and current PR, then posts each verified
-review. Each phase has an 11-minute runner deadline. Vertex may queue work
-for up to 72 hours and process it for up to another 24 hours. An updated
-comparison cannot use the old answers. Submitted work can still incur charges.
-The log reports input, answer and reasoning token counts for completed Gemini
-responses. Re-reading a response can log those counts again.
+The next six-hour scan or a manual retry retrieves results, verifies the
+request, role, model version, response ID and current PR, then posts each
+verified review. Vertex can queue work for up to 72 hours and process it
+for up to another 24 hours. Collecting a result again may repeat token counts
+in the log. It does not start another job.
 
-To retry, choose **Actions → Four model reviews → Run workflow** on main
-and specify the PR number.
-The same comparison and acceptance text reuse the bot's posted reviews. Changing
-the base, head, pinned dependency, review mode, rendered instructions, response
-schema or review input starts a new round. Edits to
-stripped template comments or outer whitespace leave the review input unchanged.
+To reconcile sooner, run **Actions → Gemini Batch reviews → Run workflow**
+on main with just the PR number. The same comparison and acceptance text
+reuse the bot's posted reviews. Changing the base, head, pinned dependency,
+rendered instructions, response schema or effective review input starts
+a new round. Edits to stripped template comments or outer whitespace leave
+the review input unchanged.
+
+### Local Astra review and grouped fixes
+
+Use a trusted checkout of the exact review script pinned by the workflow.
+Keep the local directory private and outside the PR. Set `GITHUB_REPOSITORY`
+to the owner and repository, `PR_NUMBER` to the number and `INCLUDE_SDK` to
+the caller's setting. Use the same signed-in GitHub account throughout.
+Run this only after both Gemini reviews are present.
+
+```bash
+umask 077
+work=$(mktemp -d)
+review_script="$PWD/scripts/pr_review/review.py"
+GH_TOKEN="$(gh auth token)" python3 -I "$review_script" astra-input > "$work/input.json"
+```
+
+Open an independent, ephemeral, read-only `gpt-6.3-astra` session outside
+the checkout. Give it only the prompt and response schema from that file.
+Disable tools, inherited instructions and access to previous reviews.
+Verify the model, session, full packet and completed response. Save the
+structured answer privately as `answer.json` in the same directory.
+Do not pass the GitHub token to the model.
+
+```bash
+jq -n --slurpfile input "$work/input.json" --slurpfile answer "$work/answer.json" \
+  '{key: $input[0].key, answer: $answer[0]}' > "$work/result.json"
+GH_TOKEN="$(gh auth token)" python3 -I "$review_script" astra-note \
+  < "$work/result.json" > "$work/note.json"
+```
+
+A maintainer verifies the findings and submits one COMMENT review on the
+given commit using the generated body unchanged. Attach distinct findings
+to the affected lines or files and reference shared discussions. CI checks
+the author's permission, original unedited review, comparison key, model,
+verdict and pins. The maintainer verifies the local session itself. A copied
+or edited review cannot replace that evidence. Reconcile CI after posting.
+
+```bash
+GH_TOKEN="$(gh auth token)" python3 -I "$review_script" collect > "$work/feedback.json"
+```
+
+Only the implementation session reads this untrusted feedback. Check all
+three reviews, current threads and human comments on GitHub. Resolve
+duplicates and verify each proposed fix against the source. Run the affected
+checks, make one commit with the confirmed fixes and push once to the same
+PR branch. Recheck the head immediately before pushing. If nothing needs
+changing, explain the disposition and leave the branch unchanged. Never
+use a second model call to recover a missing GitHub post without checking
+the original job and submission.
+
+### Trusted workflow and storage
 
 The workflow uses [pull_request_target](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
 with write permission for PR comments. Only the pinned review script runs. It
@@ -122,15 +230,13 @@ Store `REVIEW_RECEIPT_KEY` only there. Generate a separate random key of at leas
 32 bytes per repository. Both jobs use the environment without creating a deployment.
 [Reusable workflow callers](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
 pass the Google provider settings by name. The protected jobs read the
-receipt key and bucket from their repository's environment. Keep the OpenAI
-key there too. Never pass the receipt key from an unprotected caller.
+receipt key and bucket from their repository's environment. Never pass the receipt key from an unprotected caller.
 Verify that the OIDC subject for the environment matches the federation policy.
 
 Configure the following Actions secrets separately for each repository.
 
 | Secret | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Dedicated project key with access to both configured GPT models through the Responses API |
 | `REVIEW_WIF_PROVIDER` | Full Google Cloud workload identity provider resource name |
 | `REVIEW_SERVICE_ACCOUNT` | Email of the repository's dedicated inference service account |
 | `REVIEW_BATCH_BUCKET` | Name of this repository's private Cloud Storage bucket without a URI scheme |
@@ -144,8 +250,8 @@ Allow the Vertex service agent to read inputs and write outputs. Enforce
 public access prevention and uniform bucket access. Expire `reviews/` inputs,
 job references and outputs after seven days. Account for soft-delete retention.
 
-Preserve the empty JSON reservations under `claims/` outside that lifecycle
-rule. Their names are opaque digests. Atomic create-only writes prevent
+Preserve the reservations under `claims/` outside that lifecycle
+rule. The ledger stores only digests and round numbers. Atomic create-only writes prevent
 concurrent submissions, including after a lost response. An existing claim
 without a job reference, a failed job or an expired output blocks automatic
 resubmission. Inspect the private job history first. A maintainer can recover
@@ -182,7 +288,7 @@ A retry reuses that signed MANUAL result after the snapshot catches up.
 Check the affected lines manually and record the resolution. A new comparison
 is required for a fresh automated verdict.
 
-Retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
+For Gemini, retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A keyed fingerprint
 in each signed review detects session reuse within the same round across
 retries. A signed fingerprint stays reserved if a discussion is unavailable.
@@ -208,7 +314,7 @@ reconciliation if that line changes or becomes unavailable on a retry.
 If a post fails, it checks the comparison again, continues independent reviews
 and reports the failure. If a discussion is unavailable, deleted or edited,
 a retry reserves the affected review, requests missing reviews and fails
-until it can verify all four passes. The visible round and model or a surviving
+until it can verify both Gemini passes. The visible round and model or a surviving
 inline finding can reserve a slot after receipt damage. Only a valid signature
 can establish a pass.
 For an unrelated Actions bot review on the same head, the script checks the
