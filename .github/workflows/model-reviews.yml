@@ -1,4 +1,4 @@
-name: Four model reviews
+name: Gemini Batch reviews
 
 on:
   # Only pinned automation runs. The PR supplies data through the GitHub API.
@@ -11,7 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: PR number (leave empty for this six-hour batch)
+        description: PR number (leave empty for a routine scan)
+        type: string
+      approve_round:
+        description: After three rounds only, paste the exact comparison key for this PR
         type: string
   workflow_call:
     inputs:
@@ -25,8 +28,6 @@ on:
       REVIEW_PREVIOUS_RECEIPT_KEY:
         required: false
       REVIEW_BATCH_BUCKET:
-        required: false
-      OPENAI_API_KEY:
         required: false
       REVIEW_PROJECT:
         required: true
@@ -60,7 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: b348df271f424607ced1a20c6c0dc7d9704887b7
+          ref: 01ae1e872091d2c3e0d3d0d78f084f312d1232b0
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - id: select
@@ -75,7 +76,7 @@ jobs:
     if: >-
       needs.select.result == 'success' &&
       needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
-    name: Review PR ${{ matrix.pr }}
+    name: Gemini pair for PR ${{ matrix.pr }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -97,12 +98,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Software-Partner-Professionals/exactconnect
-          ref: b348df271f424607ced1a20c6c0dc7d9704887b7
+          ref: 01ae1e872091d2c3e0d3d0d78f084f312d1232b0
           persist-credentials: false
           sparse-checkout: scripts/pr_review
       - name: Authenticate to Vertex AI
         id: google
-        continue-on-error: true # The script reports missing slots and still runs GPT.
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.REVIEW_WIF_PROVIDER }}
@@ -118,8 +118,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVIEW_RECEIPT_KEY: ${{ secrets.REVIEW_RECEIPT_KEY }}
           REVIEW_PREVIOUS_RECEIPT_KEY: ${{ secrets.REVIEW_PREVIOUS_RECEIPT_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          REVIEW_GEMINI_MODE: batch
           REVIEW_BATCH_BUCKET: ${{ secrets.REVIEW_BATCH_BUCKET }}
           VERTEX_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           REVIEW_PROJECT: ${{ secrets.REVIEW_PROJECT }}
