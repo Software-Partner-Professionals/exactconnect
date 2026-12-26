@@ -18,6 +18,14 @@ The workflow cannot approve, merge, or push changes.
 
 ## Activation
 
+Before enabling triggers or scans, [reconcile the reservation ledger](#reservation-ledger)
+and inventory every open manual comparison. Keep each reservation and its
+submission channel. Finish pending manual work under the four-review rule
+or establish a fresh comparison with different revisions after reconciling
+the original jobs. Editing the description alone cannot change the channel.
+Record unresolved cases privately and keep them blocked. Never resubmit the
+same revisions through CI to complete a manual round.
+
 Deploy on `main` with ordinary PR triggers and scans enabled. The first
 eligible PR can serve as the live test. Merging this workflow alone never
 reduces the number of required reviewers. Until a maintainer verifies the
@@ -51,7 +59,9 @@ Stop on missing, stale, negative or unverifiable evidence.
 3. A maintainer records the verified run, pins and review links on the
    [SDK rollout PR](https://github.com/Software-Partner-Professionals/exactconnect/pull/8)
    and explicitly activates the three-review requirement for future SDK
-   comparisons on `main`. Each consuming repository links its own rollout PR
+   comparisons on `main`. List pre-activation comparisons that still require
+   four reviews and confirm that no pending manual work can be resubmitted.
+   Each consuming repository links its own rollout PR
    in its engineering guide and records activation there independently.
    Review the evidence independently before relying
    on that decision. A later outage does not reinstate manual substitution.
@@ -173,10 +183,16 @@ review. Retire the priority hint once every job has either produced a
 posted review or reached one of those terminal states. Keep failed
 comparisons blocked and reconcile them without resubmitting.
 Terminal outcomes include provider-reported partial failures, request
-errors and truncated or invalid answers in completed batch output. They cannot authorize a replacement.
+errors and truncated or invalid answers in completed batch output. A row
+error retires priority only when the complete echoed request matches.
+Missing or mismatched requests keep their priority for reconciliation.
+None of these outcomes authorizes a replacement.
 The three-minute budget covers PR discovery, queue listing and history.
 Scheduled discovery rotates its first page using the open PR count and
-wraps to earlier pages. If the count is unavailable, start at page one.
+wraps to earlier pages. If the count is unavailable, each four-scan cycle
+starts on pages one, two and twice on a later page. The later page advances
+from three through 100 before repeating. The second visit covers the rest
+of a full page when repeated timeouts interrupt the next fetch.
 On interrupted discovery, rotate through at most 64 known candidates
 without priority. Advance that window on each visit to the same starting
 page. Complete listings advance the backfill window on every scan. If discovery fails before finding any eligible PR, the
@@ -191,7 +207,10 @@ a round. A superseded head or a switch to draft ends the wait without a
 model call. The runner compares the PR edit history and the latest relevant timeline event at both
 ends of the wait and again before submission. This catches restored descriptions,
 title changes, retargeting, draft cycles and force pushes between polls.
-For forks, the authorizing label application must also remain unchanged. The per-PR concurrency group
+For forks, the authorizing label application must also remain unchanged.
+After the final permission and label lookups, compare the edit and timeline
+markers with the original quiet period, then recheck eligibility and revisions.
+The per-PR concurrency group
 keeps the latest waiting job. The runner checks eligibility again after
 writing each submission claim. A failed check leaves the claim in place
 for manual reconciliation without sending a paid request.
@@ -204,7 +223,8 @@ packet. Each PR has three immutable automatic reservations. The bucket
 keeps only opaque identifiers and packet digests in the round ledger.
 Partial submissions count toward the ceiling. A retry never submits an
 existing job again. Previously unsent jobs share one fresh stability wait.
-Closing, reopening and changes to base or SDK never reset the count. After three reservations an admin or maintainer must dispatch
+Closing, reopening, repository renames and changes to base or SDK never
+reset the count. After three reservations an admin or maintainer must dispatch
 **Gemini Batch reviews** on main with the PR number and the exact
 `approve_round` value from the blocked run. This authorizes only the named
 comparison. Rerunning another person's workflow cannot grant approval.
@@ -284,6 +304,40 @@ round limits and spending approvals in force.
    satisfy a required signed CI check. Keep the PR blocked until all
    [merge requirements](../ENGINEERING.md#merge-authority) are met.
 
+### Reservation ledger
+
+Use the numeric GitHub ID of the **base repository** and the PR number.
+Hash the UTF-8 string `repo-id:ID#NUMBER` with SHA-256 and use lowercase hex
+for the scope. For example, repository 13 and PR 7 use `repo-id:13#7`.
+The same scope covers automated and manual work. A repository rename
+preserves the PR allowance. A CI channel also records the digest of the
+original repository name because the name affects the packet and job key.
+If the name changes, reconcile existing work before using new revisions.
+
+Before the first use of this scope in a repository, pause all writers.
+A maintainer checks the dedicated bucket and private job history, including
+manual runs and every former repository name. For each PR, inspect the old
+scopes derived from `OWNER/REPOSITORY#NUMBER`. Include closed PRs that could
+reopen. Account for all paid work, including jobs without a recorded outcome.
+
+1. Reconcile all numbered and approved reservations under `claims/rounds/`,
+   submission channels under `claims/channel/` and manual job claims under
+   `claims/manual/`. Keep the old objects and original job references.
+   Copy each distinct reservation into the ID scope with create-only writes
+   and verify it by reading it back. Preserve the full spent count across
+   names, including partially submitted rounds. Keep numbered slots contiguous.
+   Stop on collisions, gaps, uncertain ownership or missing history.
+2. Reconstruct missing channels from verified evidence. Keep manual channels
+   manual. For CI, include the SHA-256 digest of the original exact
+   `OWNER/REPOSITORY` as `source`. Preserve existing submission claims and
+   job keys. Reconcile previously verified Astra submissions before allowing
+   their comparison to pass. Use fresh revisions if identity is uncertain.
+3. Only after verifying the migration or confirming an empty history, create
+   `claims/scope-v2` once with `ifGenerationMatch=0`. Store the numeric ID,
+   for example `{"repository_id":13}`, and verify it by reading it back.
+   The runner cannot initialize this marker. A missing or mismatched marker
+   blocks new reservations. Keep older writers disabled.
+
 ### Manual spending approval
 
 Use the protected bucket for this repository. Keep the decision, hashes,
@@ -295,8 +349,8 @@ digests over the exact UTF-8 bytes throughout.
    `manual-v1:PACKET:NEON:HYDROGEN` with those three digests substituted.
    This is the manual key. The packet binds the repository, PR number,
    base, head, applicable SDK pin, requirements and full diff.
-2. Hash `OWNER/REPOSITORY#NUMBER` using GitHub's exact repository name.
-   Under `claims/rounds/<scope hash>/`, inspect slots `1`, `2`, `3` and
+2. Verify the [reservation ledger](#reservation-ledger) marker and derive the
+   scope from the base repository ID and PR number. Under `claims/rounds/<scope hash>/`, inspect slots `1`, `2`, `3` and
    `approved-<manual key>`. Reconcile prior manual and automated submissions,
    including any jobs predating this ledger. Reuse an existing reservation
    and its results. Stop on missing history, uncertain state, mismatched
@@ -311,7 +365,8 @@ digests over the exact UTF-8 bytes throughout.
    ASCII string with SHA-256 and use lowercase hex. Create
    `claims/channel/<scope hash>/<revision hash>` with
    `{"channel":"manual"}` and `ifGenerationMatch=0`. Verify the stored value.
-   CI uses the same path with `{"channel":"ci"}`. This prevents a second
+   CI uses the same path with `{"channel":"ci","source":"NAME_DIGEST"}`
+   as defined above. This prevents a second
    submission through a different channel even when a manual packet has
    additional evidence. On conflict, reconcile the original work. Never
    replace the channel. Keep the chosen channel for these revisions.
@@ -422,11 +477,18 @@ CI checks edit history against the original body. Inspect the original
 record and start a fresh head if its identity cannot be verified.
 Reconcile CI after posting.
 
-CI authenticates Gemini reviews and discussions before checking for two
-passes. For a complete pair of PASS or FAIL results it prints a
-`Verified Gemini feedback` digest in the trusted review job log. A Gemini
-FAIL still prevents the final Astra check in CI. The local helper checks
-the Astra attestation independently for triage. Before reporting three
+Once both Gemini reviews have a verified PASS or FAIL, CI checks Astra
+even if a Gemini review failed. The review job saves a create-only digest
+of the original Astra review ID, author ID, commit and body under
+`claims/astra/<comparison key>`. Keep this record beyond output expiry.
+Unverified contributors cannot claim the slot. If a verified reviewer
+loses access or the original submission disappears or changes, reconcile
+that record. Another maintainer's PASS cannot replace it. A read-only
+scan cannot skip a PR without a matching record.
+
+After verifying all three submissions, the trusted review job prints a
+`Verified Gemini feedback` digest. Reconcile CI after posting Astra to obtain
+it. A FAIL permits a grouped fix and still blocks merge. Before reporting three
 passes, CI requires a complete refreshed discussion snapshot and the
 same verified digest for both reads. Per-review checks can reserve a
 slot during an outage but cannot establish a passing run. For each new
@@ -437,7 +499,8 @@ The maintainer must verify the workflow, pinned script and current PR
 comparison. Copy only the 64 hexadecimal characters following that label
 from the trusted job log into `ci_digest`. Never take it from a PR comment,
 a model or untrusted code. The digest covers the comparison, both Gemini
-review IDs, bodies and the bot discussion snapshot. It matches evidence
+review IDs, bodies, the bot discussion snapshot and the verified Astra
+identity digest. It matches evidence
 from the trusted log but cannot authenticate a signature locally.
 
 ```bash
@@ -542,7 +605,7 @@ public access prevention and uniform bucket access. Expire `reviews/` inputs,
 job references and outputs after seven days. Account for soft-delete retention.
 
 Preserve the reservations under `claims/` outside that lifecycle
-rule. The ledger stores only digests and round numbers. A retry can resume
+rule. The ledger stores only the repository ID, channel labels, digests and round numbers. A retry can resume
 an interrupted input upload or reuse an identical uploaded request. Only
 after verifying the input and current comparison does the runner reserve
 the paid submission with an atomic create-only write. An existing submission
@@ -583,9 +646,11 @@ is required for a fresh automated verdict.
 
 For Gemini, retries verify an HMAC-SHA256 signature over the repository, PR number, comparison, model,
 verdict, review text, inline comments and shared replies. A keyed fingerprint
-in each signed review detects session reuse within the same round across
-retries. A signed fingerprint stays reserved if a discussion is unavailable.
-The provider session ID stays private. A missing key blocks provider
+in each signed review detects repeated Vertex `responseId` values within
+the same round across retries. A signed fingerprint stays reserved if a
+discussion is unavailable. Distinct response IDs alone cannot prove
+isolation. Use separate single-request jobs and exclude every other
+reviewer's feedback from each input. Keep provider response IDs private. A missing key blocks provider
 calls. A separate signature identifies older rounds even if their discussions
 changed or a model was retired. Only configured models can fill current slots.
 

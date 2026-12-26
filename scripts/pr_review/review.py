@@ -179,6 +179,9 @@ def github(path, body=None):
                os.environ["GH_TOKEN"], body)
 
 
+MAX_PAGES = 100
+
+
 def discovery_start(slot):
     # Use the open PR count only as a scheduling hint. Even a stale count
     # cannot truncate the REST listing, which wraps back to its first page.
@@ -189,18 +192,26 @@ def discovery_start(slot):
     variables = {"owner": owner, "repo": repo}
     try:
         result = api("api.github.com", "/graphql", os.environ["GH_TOKEN"], {"query": query, "variables": variables})
+        require(not result.get("errors"), "Could not read the open PR count")
         count = result["data"]["repository"]["pullRequests"]["totalCount"]
         require(type(count) is int and count >= 0, "Invalid open PR count")
         visits, page = divmod(slot, max(1, (count + 99) // 100))
         return page + 1, visits
     except (Blocked, *REQUEST_ERRORS):
-        return 1, slot
+        # Keep the first two pages in frequent rotation while sweeping the
+        # remaining bounded range. Visit each deeper page twice so the 64-PR
+        # window can reach both halves even if the next request always fails.
+        visit, offset = divmod(slot, 4)
+        if offset < 2:
+            return offset + 1, visit
+        cycle, page = divmod(visit, MAX_PAGES - 2)
+        return page + 3, 2 * cycle + offset - 2
 
 
 def pages(path, start=1):
     # All review histories still require complete pagination from page one.
     page = start
-    for _ in range(100):
+    for _ in range(MAX_PAGES):
         rows = github(f"{path}?per_page=100&page={page}")
         require(isinstance(rows, list), "Expected a list from GitHub")
         yield from rows
@@ -215,7 +226,7 @@ def pages(path, start=1):
     raise Blocked("Too many GitHub pages")
 
 
-def readiness_event(pr):
+def readiness_history(pr):
     # A force push back to the original head or a complete draft cycle
     # can occur between polls. Compare the latest relevant timeline node.
     query = """query($owner:String!, $repo:String!, $number:Int!) {
@@ -243,6 +254,10 @@ def readiness_event(pr):
             and len(edits["nodes"]) == min(1, edits["totalCount"]), "Invalid edit history")
     require(isinstance(rows, list) and len(rows) <= 1, "Invalid readiness history")
     require(all(row["id"] for row in rows + edits["nodes"]), "Missing readiness event ID")
+    return rows, pull["lastEditedAt"], edits
+
+
+def readiness_event(pr):
     label = None
     if pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]:
         label = maintainer_label(pr)
@@ -255,7 +270,7 @@ def readiness_event(pr):
                 and current["head"]["repo"]["id"] == pr["head"]["repo"]["id"]
                 and revisions(live_base(current)) == revisions(pr) and acceptance(current) == acceptance(pr),
                 "Fork authorization changed during the quiet period.")
-    return (rows, pull["lastEditedAt"], edits, label)
+    return (*readiness_history(pr), label)
 
 
 def latest_label(pr):
@@ -697,6 +712,10 @@ def check_current(pr, sdk, key, *, readiness=None):
                 and eligible(refreshed, candidate=True)
                 and (event := latest_label(refreshed)) and event["id"] == event_id,
                 "Fork authorization changed. Discarding stale results.")
+        if readiness is not None:
+            # Permission and label reads can span a complete edit/restore
+            # cycle. Read history alone here to avoid reopening that window.
+            require(readiness_history(pr) == readiness[:-1], "Readiness changed during fork authorization.")
     current = github(f"pulls/{pr['number']}")
     require(eligible(current, candidate=True)
             and current["head"]["repo"]["id"] == pr["head"]["repo"]["id"]
@@ -844,20 +863,30 @@ def reserve_round(pr, sdk, key, packet):
         if inputs.get("approve_round"):
             require(str(inputs.get("pr")) == str(number) and inputs["approve_round"] == key,
                     "Approval does not match the current PR and comparison")
-    scope = f"{os.environ['GITHUB_REPOSITORY']}#{number}"
-    scope_hash = hashlib.sha256(scope.encode()).hexdigest()
+    # A name cannot identify a repository across renames. Only a maintainer
+    # who has reconciled the legacy ledger can enable the ID-based scope.
+    repo_id = pr["base"]["repo"]["id"]
+    marker = storage(bucket, "claims/scope-v2", optional=True)
+    require(type(repo_id) is int and repo_id > 0
+            and os.environ.get("GITHUB_REPOSITORY_ID", str(repo_id)) == str(repo_id)
+            and same_json(marker, {"repository_id": repo_id}),
+            "Reconcile previous reservations and verify the repository ID before enabling scope v2")
+    scope_hash = hashlib.sha256(f"repo-id:{repo_id}#{number}".encode()).hexdigest()
     root = f"claims/rounds/{scope_hash}/"
     # Manual bootstrap packets can contain extra verification evidence. Bind
     # their submission channel to the same revisions even when bytes differ.
     pins = ":".join((*revisions(pr), sdk or "-"))
     channel = f"claims/channel/{scope_hash}/{hashlib.sha256(pins.encode()).hexdigest()}"
     owner = storage(bucket, channel, optional=True)
-    require(owner is None or owner == {"channel": "ci"}, "Reconcile manual work on these revisions")
+    # A rename changes the packet and job key. Do not silently fund a
+    # replacement for the same pins under a second name.
+    expected = {"channel": "ci", "source": hashlib.sha256(os.environ["GITHUB_REPOSITORY"].encode()).hexdigest()}
+    require(owner is None or owner == expected, "Reconcile manual work or renamed repository on these revisions")
 
     def claim_channel():
         if owner is None:
-            storage(bucket, channel, b'{"channel":"ci"}')
-            require(storage(bucket, channel) == {"channel": "ci"}, "Submission channel mismatch")
+            storage(bucket, channel, json.dumps(expected).encode())
+            require(storage(bucket, channel) == expected, "Submission channel mismatch")
 
     record = {"key": key, "packet": hashlib.sha256(packet.encode()).hexdigest()}
     for index in range(1, AUTO_ROUNDS + 2):
@@ -981,13 +1010,13 @@ def batch_review(model, packet, key, before_submit):
     require(not listing.get("nextPageToken") and len(outputs) == 1 and outputs[0].startswith(folder),
             "Expected one complete batch result")
     row = storage(bucket, outputs[0])
-    if row.get("status"):
-        raise TerminalBatch("Vertex rejected the batch request")
-    require(row.get("status") == "", "Missing batch status")
     # Compare JSON values independent of field order, including types, schema
     # and generation settings. Do not silently drop unknown request fields.
-    require(same_json(row["request"], request),
+    require(same_json(row.get("request"), request),
             "Batch result does not match the complete review request")
+    require(isinstance(row.get("status"), str), "Missing batch status")
+    if row["status"]:
+        raise TerminalBatch("Vertex rejected the batch request")
     # The immutable result belongs to this request. A truncated or invalid
     # answer cannot be repaired by polling the same object again.
     try:
@@ -1648,7 +1677,32 @@ def check_astra_discussions(row, stamp, comments):
                 "Invalid shared discussion link")
 
 
-def astra_review(pr, sdk, key, files, comments=None, reviews=None):
+def astra_identity(row):
+    # Login and repository names can change. Bind the original review and
+    # author IDs, commit and exact attested body, including the verdict.
+    fields = [row["id"], row["user"]["id"], row["commit_id"], row["body"]]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def collection_digest(digest, row):
+    # The local collector has no bucket credentials. Only the exact Astra
+    # review seen by the trusted job can unlock feedback for a fix.
+    return hashlib.sha256(f"{digest}:{astra_identity(row)}".encode()).hexdigest()
+
+
+def check_astra_record(key, row, *, read_only):
+    bucket = review_bucket()
+    name = f"claims/astra/{key}"
+    require(os.environ.get("VERTEX_ACCESS_TOKEN"), "Check the original Astra submission in the review job")
+    saved = storage(bucket, name, optional=True)
+    expected = {"identity": astra_identity(row)} if row else None
+    if saved is None and expected and not read_only:
+        storage(bucket, name, json.dumps(expected).encode())
+        saved = storage(bucket, name)
+    require(saved == expected, "Reconcile the original Astra submission and maintainer permissions")
+
+
+def astra_review(pr, sdk, key, files, comments=None, reviews=None, *, ledger="record"):
     """A maintainer attests a local session. The runner never receives its credentials or session ID."""
     head = pr["head"]["sha"]
     marker = f"<!-- astra-review:v1 {key} "
@@ -1702,7 +1756,10 @@ def astra_review(pr, sdk, key, files, comments=None, reviews=None):
         check_astra_discussions(row, stamp, comments)
         verified.append((verdict, row))
     require(len(verified) <= 1, "Multiple local reviews for one comparison. Reconcile manually.")
-    return verified[0] if verified else ("MISSING", None)
+    result = verified[0] if verified else ("MISSING", None)
+    if ledger != "local":
+        check_astra_record(key, result[1], read_only=ledger == "read")
+    return result
 
 
 def local_pair(path, head, key, snapshot=None):
@@ -1742,19 +1799,19 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
         # Return only the latest rows. An unavailable or inconsistent read
         # can still support triage, never an outgoing fix.
         try:
-            original = astra_review(pr, sdk, key, files)
+            original = astra_review(pr, sdk, key, files, ledger="local")
         except (Blocked, *REQUEST_ERRORS):
             original = None
         try:
             reviews = []
             pair, verdicts = local_pair(path, pr["head"]["sha"], key, reviews)
             comments = list(pages(path + "/comments"))
-            verdict, astra = astra_review(pr, sdk, key, files, comments, reviews)
+            verdict, astra = astra_review(pr, sdk, key, files, comments, reviews, ledger="local")
             require(original == (verdict, astra), "Astra changed during collection")
         except (Blocked, *REQUEST_ERRORS):
             verdict, astra = "UNVERIFIED", None
     else:
-        verdict, astra = astra_review(pr, sdk, key, files)
+        verdict, astra = astra_review(pr, sdk, key, files, ledger="local")
     if action in ("astra-input", "astra-note"):
         require(not astra, "Astra already reviewed this comparison")
         expected = {"key": key, "model": ASTRA, "schema": SCHEMA,
@@ -1830,7 +1887,8 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
         verdicts[ASTRA] = verdict
         # Only the trusted workflow can authenticate receipts. The maintainer
         # must take this digest from its log, never from PR content.
-        matches = comments is not None and ci_digest is not None and feedback_digest(key, pair, comments) == ci_digest
+        matches = (comments is not None and astra is not None and ci_digest is not None
+                   and collection_digest(feedback_digest(key, pair, comments), astra) == ci_digest)
         result = {"key": key, "head": pr["head"]["sha"], "base": pr["base"]["sha"], "sdk": sdk,
                   "branch": pr["head"]["ref"], "source": pr["head"]["repo"]["full_name"],
                   "ci_evidence_matches": matches,
@@ -1847,10 +1905,10 @@ def local_input(number, action, input_path=None, ci_digest=None, shared_path=Non
     return result
 
 
-def verify_passes(pr, sdk, key, files, evidence):
+def verify_passes(pr, sdk, key, files, evidence, checked=None):
     """Use the same final checks for a successful job and a skipped candidate."""
     path = f"pulls/{pr['number']}"
-    verdict, original = astra_review(pr, sdk, key, files)
+    verdict, original = checked or astra_review(pr, sdk, key, files, ledger="read")
     require(verdict == "PASS", f"Gemini pair passed. Local GPT-6.3 Astra review: {verdict}.")
     # The local review lookup can span several pages. Reauthenticate the
     # pair and discussions against the snapshot reported to the maintainer.
@@ -1861,7 +1919,7 @@ def verify_passes(pr, sdk, key, files, evidence):
             and refreshed.get("comments") is not None and refreshed.get("reviews") is not None,
             "Gemini feedback changed or discussion evidence is incomplete. Reconcile the reviews.")
     # Use the same review and comment rows for all three final verdicts.
-    verdict, current = astra_review(pr, sdk, key, files, refreshed["comments"], refreshed["reviews"])
+    verdict, current = astra_review(pr, sdk, key, files, refreshed["comments"], refreshed["reviews"], ledger="read")
     require(verdict == "PASS" and original == current, "Astra changed during verification")
     check_current(pr, sdk, key)
 
@@ -1938,11 +1996,16 @@ def run(number):
         queue_mark(pr, key, "done", sdk)
     require(not failed, "Review or discussion publication interrupted. Check submissions before retrying.")
     require("UNVERIFIED" not in done.values(), "Review or discussion could not be verified")
+    checked = None
     if "digest" in evidence and all(done.get(m) in ("PASS", "FAIL") for m in MODELS):
-        print("Verified Gemini feedback:", evidence["digest"])
+        # Record failures too. A later permission loss must never turn a
+        # verified failure into an empty slot for a replacement pass.
+        checked = astra_review(pr, sdk, key, files)
+        if checked[1]:
+            print("Verified Gemini feedback:", collection_digest(evidence["digest"], checked[1]))
     require(done == dict.fromkeys(MODELS, "PASS"),
             "Both Gemini reviews must pass. Check the PR and batch status.")
-    verify_passes(pr, sdk, key, files, evidence)
+    verify_passes(pr, sdk, key, files, evidence, checked)
     print("Three passing reviews verified. The maintainer must still check threads, tests and merge authority.")
 
 

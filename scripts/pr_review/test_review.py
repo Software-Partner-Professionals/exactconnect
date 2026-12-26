@@ -41,7 +41,8 @@ class ReviewTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         # Most examples focus on the CI pair with a separate local verdict already verified.
-        self.local_review = patch.object(r, "astra_review", return_value=("PASS", {"id": 99}))
+        self.stub_astra = {"id": 99, "user": {"id": 13}, "commit_id": "b" * 40, "body": "verified"}
+        self.local_review = patch.object(r, "astra_review", return_value=("PASS", self.stub_astra))
         self.local_review.start()
         self.addCleanup(self.local_review.stop)
         self.pr = pull()
@@ -77,6 +78,22 @@ class ReviewTests(unittest.TestCase):
         api = patch.object(r, "api", side_effect=self.api)
         api.start()
         self.addCleanup(api.stop)
+
+        # Immediate-answer tests still exercise the durable Astra record.
+        objects = {}
+        original_store = r.storage
+
+        def store(bucket, name, data=None, **options):
+            if not name.startswith("claims/astra/"):
+                return original_store(bucket, name, data, **options)
+            if data is not None:
+                self.assertNotIn(name, objects)
+                objects[name] = json.loads(data)
+            return objects.get(name)
+
+        ledger = patch.object(r, "storage", store)
+        ledger.start()
+        self.addCleanup(ledger.stop)
 
         # Publication and history tests use immediate independent answers.
         # Batch tests below replace only the remote services and the clock.
@@ -182,12 +199,16 @@ class ReviewTests(unittest.TestCase):
         self.sleep = clock.start()
         self.addCleanup(clock.stop)
         self.objects, self.jobs = {}, {}
+        self.scope_marker = {"repository_id": 13}
         job_numbers = itertools.count(1)
         self.states = {}
         self.change_output = lambda row: None
 
         def store(bucket, name, data=None, *, optional=False, listing=False, page_token=""):
             self.assertEqual(bucket, "review-tests")
+            if name == "claims/scope-v2":
+                self.assertIsNone(data)
+                return self.scope_marker
             if listing and name == "reviews/queue/":
                 return {"items": [{"name": k, "timeCreated": f"2026-01-01T00:00:00.{i:06d}Z"}
                                   for i, k in enumerate(self.objects) if k.startswith(name)]}
@@ -322,7 +343,6 @@ class ReviewTests(unittest.TestCase):
 
     def test_local_evidence_limit_matches_note_and_selection(self):
         row = self.astra_attestation()
-        r.run(7)
         key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
         with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
             for count in (1600, 1601):
@@ -618,6 +638,74 @@ class ReviewTests(unittest.TestCase):
                 else:
                     self.assertTrue(any(c["body"].endswith(" updated") for c in feedback["reviews"].values()))
 
+    def test_fork_edit_or_retarget_during_last_authorization_stops_paid_call(self):
+        self.use_batch()
+        self.pr["head"]["repo"]["id"] = 42
+        self.pr["labels"] = [{"name": "review-models"}]
+        grant = {"event": "labeled", "label": self.pr["labels"][0], "actor": {"login": "reviewer", "id": 11}}
+        self.role = {"role_name": "admin", "user": {"id": 11}}
+        latest = r.latest_label
+
+        for event in ("edited", "base_ref_changed"):
+            with self.subTest(event=event):
+                self.objects.clear()
+                self.fork_events = [grant]
+                # After the claim there are three grant checks, each reading
+                # the label before and after permissions. Restore the original
+                # PR during the final read so its live fields look identical.
+                calls = itertools.count(1)
+
+                def restored(pr, event=event, calls=calls):
+                    result = latest(pr)
+                    if (any(k.startswith("claims/") and k.count("/") == 1 for k in self.objects)
+                            and next(calls) == 6):
+                        self.fork_events.extend([{"event": event}, {"event": event}])
+                    return result
+
+                with (patch.object(r, "latest_label", restored),
+                      patch.object(r, "MODELS", {"gemini-4-neon": r.MODELS["gemini-4-neon"]}),
+                      self.assertRaises(r.Blocked)):
+                    r.run(7)
+                self.assertEqual(len(self.fork_events), 3)
+                self.assertFalse(self.calls or self.jobs)
+
+    def test_interrupted_scans_cover_other_pages_when_count_is_unavailable(self):
+        seen = set()
+        for slot in range(8):
+            calls = []
+            def lookup(path, calls=calls):
+                page = int(path.rsplit("=", 1)[1])
+                calls.append(page)
+                if len(calls) == 2:
+                    raise r.ScanExpired
+                return [pull(i) for i in range((page - 1) * 100 + 1, min(300, page * 100) + 1)]
+            with (patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"),
+                  patch.object(r, "api", side_effect=TimeoutError), patch.object(r, "github", lookup),
+                  patch.object(r.time, "time", return_value=slot * 21600)):
+                try:
+                    seen.update(r.select({}))
+                except r.Blocked:
+                    self.assertGreater(calls[0], 3)
+        self.assertEqual(seen, set(range(1, 301)))
+
+    def test_unmatched_batch_error_keeps_priority_and_never_resubmits(self):
+        self.use_batch()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        for request in ({}, None):
+            self.change_output = lambda row, request=request: row.update(status="private diagnostic", request=request)
+            with self.assertRaises(r.Blocked):
+                r.run(7)
+            self.assertEqual(r.outstanding(), {r.queue_id(self.pr)})
+            self.assertEqual((len(self.jobs), len(self.reviews)), (2, 0))
+        self.change_output = lambda row: row.update(status="private diagnostic")
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.assertFalse(r.outstanding())
+        self.assertEqual(len(self.jobs), 2)
+        self.assertNotIn("private diagnostic", self.log.getvalue())
+
     def test_terminal_row_and_partial_job_failures_retire_queue_without_resubmission(self):
         self.use_batch()
         with self.assertRaises(r.Blocked):
@@ -882,12 +970,12 @@ class ReviewTests(unittest.TestCase):
         r.run(7)
         for event in ("schedule", "push"):
             for action in ("remove", "advance"):
-                def change(*args, action=action):
+                def change(*args, action=action, **kwargs):
                     if action == "remove":
                         self.comments.clear()
                     else:
                         self.base_tip = "f" * 40
-                    return "PASS", {"id": 99}
+                    return "PASS", self.stub_astra
 
                 with (self.subTest(event=event, action=action),
                       patch.dict(os.environ, GITHUB_EVENT_NAME=event),
@@ -939,9 +1027,37 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(set(preview["reviews"]), set(r.MODELS))
         self.assertEqual(preview["comments"], [])
 
+    def test_rename_preserves_round_limit_and_submission_channels(self):
+        self.use_batch()
+        with patch.object(r, "wait_for_quiet", return_value="stable"):
+            for index in range(3):
+                self.pr["head"]["sha"] = str(index) * 40
+                r.reserve_round(self.pr, None, str(index) * 64, "packet" + str(index))
+            saved = dict(self.objects)
+            with patch.dict(os.environ, GITHUB_REPOSITORY="owner/renamed"):
+                with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+                    r.reserve_round(self.pr, None, "4" * 64, "renamed")
+                self.pr["head"]["sha"] = "d" * 40
+                with self.assertRaisesRegex(r.Blocked, "Three automatic"):
+                    r.reserve_round(self.pr, None, "5" * 64, "new head")
+            self.assertEqual(self.objects, saved)
+            self.assertEqual(sum(k.startswith("claims/rounds/") for k in saved), 3)
+            self.assertFalse(self.calls or self.jobs)
+
+    def test_unreconciled_legacy_ledger_cannot_start_a_new_allowance(self):
+        self.use_batch()
+        old = hashlib.sha256(b"owner/repo#7").hexdigest()
+        self.objects[f"claims/rounds/{old}/1"] = {"key": "1" * 64, "packet": "a" * 64}
+        for marker in (None, {}, {"repository_id": 42}, {"repository_id": 13.0}):
+            self.scope_marker = marker
+            with self.subTest(marker=marker), self.assertRaisesRegex(r.Blocked, "Reconcile"):
+                r.run(7)
+        self.assertEqual(len(self.objects), 1)
+        self.assertFalse(self.calls or self.jobs or self.sleep.called)
+
     def test_manual_comparison_blocks_recovered_automation(self):
         self.use_batch()
-        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        scope = hashlib.sha256(b"repo-id:13#7").hexdigest()
         packet = r.comparison(self.pr, None)[0]
         digest = hashlib.sha256(packet.encode()).hexdigest()
         manual = {"key": "1" * 64, "packet": digest}
@@ -954,7 +1070,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_manual_channel_blocks_enriched_packet_and_concurrent_reservations(self):
         self.use_batch()
-        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        scope = hashlib.sha256(b"repo-id:13#7").hexdigest()
         pins = ":".join((*r.revisions(self.pr), "-"))
         path = f"claims/channel/{scope}/{hashlib.sha256(pins.encode()).hexdigest()}"
         self.objects[path] = {"channel": "manual"}
@@ -974,7 +1090,7 @@ class ReviewTests(unittest.TestCase):
     def test_resume_legacy_ci_reservation_claims_channel_before_sending(self):
         self.use_batch()
         packet = r.comparison(self.pr, None)[0]
-        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        scope = hashlib.sha256(b"repo-id:13#7").hexdigest()
         self.objects[f"claims/rounds/{scope}/1"] = {
             "key": r.round_key(self.pr, None, packet), "packet": hashlib.sha256(packet.encode()).hexdigest()
         }
@@ -982,12 +1098,12 @@ class ReviewTests(unittest.TestCase):
             r.run(7)
         self.assertEqual(len(self.jobs), 2)
         channels = [v for k, v in self.objects.items() if k.startswith("claims/channel/")]
-        self.assertEqual(channels, [{"channel": "ci"}])
+        self.assertEqual(channels, [{"channel": "ci", "source": hashlib.sha256(b"owner/repo").hexdigest()}])
         self.assertEqual(sum(k.startswith("claims/rounds/") for k in self.objects), 1)
 
     def test_manual_reservations_consume_the_same_pr_allowance(self):
         self.use_batch()
-        scope = hashlib.sha256(b"owner/repo#7").hexdigest()
+        scope = hashlib.sha256(b"repo-id:13#7").hexdigest()
         for index in range(1, 4):
             digest = str(index) * 64
             manual = hashlib.sha256(f"manual-v1:{digest}:{digest}:{digest}".encode()).hexdigest()
@@ -1116,7 +1232,7 @@ class ReviewTests(unittest.TestCase):
         self.local_review.stop()
         with self.assertRaisesRegex(r.Blocked, "Astra review: MISSING"):
             r.run(7)
-        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        self.assertNotIn("Verified Gemini feedback:", self.log.getvalue())
         with tempfile.TemporaryDirectory() as work:
             input_path = Path(work) / "input.json"
             input_path.write_text(json.dumps(r.local_input(7, "astra-input")))
@@ -1124,11 +1240,14 @@ class ReviewTests(unittest.TestCase):
                 result = r.local_input(7, "astra-note", input_path)
         row = self.astra_attestation()
         row["body"] = self.lookup["data"]["node"]["body"] = result["body"]
-        self.assert_unverified_astra(digest)
+        self.assert_unverified_astra()
         comment = dict(result["comments"][0], id=901, user=row["user"], commit_id=row["commit_id"],
                        original_commit_id=row["commit_id"], original_line=2,
                        pull_request_review_id=row["id"])
         self.comments.append(comment)
+        with self.assertRaisesRegex(r.Blocked, "Astra review: FAIL"):
+            r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
         self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
         for change in ({"body": "edited"}, {"line": 3}, {"pull_request_review_id": 88},
                        {"commit_id": "f" * 40}, {"user": {"id": 123}}):
@@ -1186,15 +1305,91 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "PASS")
         self.assertEqual(r.astra_review(self.pr, None, "e" * 64, {"doc.md"})[0], "MISSING")
         for change in ({"commit_id": "d" * 40}, {"user": {"type": "Bot"}}, {"state": "APPROVED"}):
-            with patch.dict(row, change):
-                self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "MISSING")
-        with patch.dict(self.role, role_name="write"):
-            self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "MISSING")
+            with patch.dict(row, change), self.assertRaisesRegex(r.Blocked, "Reconcile"):
+                r.astra_review(self.pr, None, key, {"doc.md"})
+        with patch.dict(self.role, role_name="write"), self.assertRaisesRegex(r.Blocked, "Reconcile"):
+            r.astra_review(self.pr, None, key, {"doc.md"})
         with patch.dict(self.lookup["data"]["node"], lastEditedAt="yesterday"), self.assertRaises(r.Blocked):
             r.astra_review(self.pr, None, key, {"doc.md"})
         self.reviews.append(dict(row, id=100))
         with self.assertRaisesRegex(r.Blocked, "Multiple local"):
             r.astra_review(self.pr, None, key, {"doc.md"})
+
+    def test_previously_verified_astra_failure_survives_permission_loss(self):
+        self.use_batch()
+        row = self.astra_attestation("FAIL")
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "FAIL")
+        self.role["role_name"] = "read"
+        with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+            r.astra_review(self.pr, None, key, {"doc.md"})
+        second = dict(row["user"], id=12, login="second")
+        replacement = dict(row, id=81, user=second,
+                           body=r.astra_body(self.pr, None, key, "PASS", r.supporting_text(PASS, {"doc.md"})))
+        self.lookup["data"]["node"]["body"] = replacement["body"]
+        self.reviews.append(replacement)
+        lookup = r.github
+
+        def access(path, body=None):
+            if path == "collaborators/second/permission":
+                return {"role_name": "admin", "user": second}
+            return lookup(path, body)
+
+        with patch.object(r, "github", access):
+            for rows in ([replacement], self.reviews):
+                with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+                    r.astra_review(self.pr, None, key, {"doc.md"}, reviews=rows)
+        self.assertEqual(len([k for k in self.objects if k.startswith("claims/astra/")]), 1)
+
+    def test_untrusted_submission_cannot_reserve_astra_identity(self):
+        self.use_batch()
+        row = self.astra_attestation()
+        key = r.round_key(self.pr, None, r.comparison(self.pr, None)[0])
+        with patch.dict(self.role, role_name="read"):
+            self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"}), ("MISSING", None))
+        self.assertFalse(self.objects)
+        outsider = dict(row["user"], login="outsider", id=12)
+        self.reviews.insert(0, dict(row, id=80, user=outsider, body=row["body"].replace("PASS", "FAIL")))
+        lookup = r.github
+
+        def access(path, body=None):
+            if path == "collaborators/outsider/permission":
+                return {"role_name": "read", "user": outsider}
+            return lookup(path, body)
+
+        with patch.object(r, "github", access):
+            self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"}), ("PASS", row))
+
+    def test_selector_only_reads_astra_records_and_requires_the_record_to_skip(self):
+        self.use_batch()
+        self.astra_attestation()
+        with self.assertRaises(r.Blocked):
+            r.run(7)
+        self.states.update({"1": "JOB_STATE_SUCCEEDED", "2": "JOB_STATE_SUCCEEDED"})
+        r.run(7)
+        name, = [k for k in self.objects if k.startswith("claims/astra/")]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"):
+            self.assertEqual(r.select({}), [])
+            self.objects.pop(name)
+            self.assertEqual(r.select({}), [7])
+            self.assertNotIn(name, self.objects)
+            self.objects[name] = {"identity": "a" * 64}
+            self.assertEqual(r.select({}), [7])
+        with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+            r.run(7)
+        self.assertEqual(len(self.jobs), 2)
+
+    def test_ci_digest_cannot_unlock_a_different_astra_submission(self):
+        row = self.astra_attestation()
+        self.answers["gemini-4-neon"] = FAIL
+        with self.assertRaisesRegex(r.Blocked, "Both Gemini"):
+            r.run(7)
+        digest = self.log.getvalue().split("Verified Gemini feedback: ")[1].splitlines()[0]
+        self.assertFalse(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        row["id"] += 1
+        self.assertTrue(r.local_input(7, "collect", ci_digest=digest)["blocked"])
+        with self.assertRaisesRegex(r.Blocked, "Reconcile"):
+            r.run(7)
 
     def test_failed_astra_requires_one_local_fix_without_another_pair(self):
         self.astra_attestation("FAIL")
@@ -1234,12 +1429,12 @@ class ReviewTests(unittest.TestCase):
             body = r.astra_body(self.pr, None, key, "PASS", r.code_span("doc.md") + " " + text)
             with (self.subTest(text=text), patch.dict(row, body=body), patch.dict(node, body=body),
                   self.assertRaises(r.Blocked)):
-                r.astra_review(self.pr, None, key, {"doc.md"})
+                r.astra_review(self.pr, None, key, {"doc.md"}, ledger="local")
         for fact in ("adds a_note(x) [v2]!", "mentions @scope/name", "pins owner/action@" + "a" * 40):
             evidence = r.supporting_text(dict(PASS, evidence="doc.md " + fact), {"doc.md"})
             body = r.astra_body(self.pr, None, key, "PASS", evidence)
             with self.subTest(fact=fact), patch.dict(row, body=body), patch.dict(node, body=body):
-                self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"})[0], "PASS")
+                self.assertEqual(r.astra_review(self.pr, None, key, {"doc.md"}, ledger="local")[0], "PASS")
 
     def test_batch_recovers_input_upload_before_any_paid_request(self):
         self.use_batch()
@@ -1404,7 +1599,7 @@ class ReviewTests(unittest.TestCase):
             r.local_input(7, "collect")
         with patch.dict(row, body=row["body"] + "\n\n<!-- manual-anchor -->"):
             pair = dict(zip(r.MODELS, self.reviews[1:]))
-            digest = r.feedback_digest(key, pair, self.comments)
+            digest = r.collection_digest(r.feedback_digest(key, pair, self.comments), self.reviews[0])
             result = r.local_input(7, "collect", ci_digest=digest)
             self.assertTrue(result["blocked"])
             self.assertTrue(result["ci_evidence_matches"])
@@ -1600,7 +1795,7 @@ class ReviewTests(unittest.TestCase):
 
         def remove(*args):
             self.comments.clear()
-            return "PASS", {"id": 99}
+            return "PASS", self.stub_astra
 
         with patch.object(r, "astra_review", remove), self.assertRaisesRegex(r.Blocked, "Gemini"):
             r.run(7)
